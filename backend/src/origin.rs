@@ -50,6 +50,15 @@ pub async fn record(db: &PgPool, file_id: &str, actor: Option<&str>, x: Extra) {
         None => false,
     };
     let channel = if conn.is_some() { "connector" } else if is_key { "api" } else { "web" };
+    // Someone signed in on the web is the sender: record their account, not a name they typed.
+    let mut x = x;
+    if channel == "web" {
+        if let Some(a) = actor {
+            if let Ok(Some(email)) = sqlx::query_scalar::<_, String>("SELECT email FROM users WHERE id = $1").bind(a).fetch_optional(db).await {
+                x.source_user = Some(email);
+            }
+        }
+    }
     let r = crate::lazy::run(db, sqlx::query(
         "INSERT INTO file_origin (file_id, channel, connector_name, source_system, source_user, org_code, ref_no, screen, client_ip)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (file_id) DO NOTHING",
@@ -57,6 +66,38 @@ pub async fn record(db: &PgPool, file_id: &str, actor: Option<&str>, x: Extra) {
      .bind(clip(x.source_system)).bind(clip(x.source_user)).bind(clip(x.org_code))
      .bind(clip(x.ref_no)).bind(clip(x.screen)).bind(clip(x.client_ip))).await;
     if let Err(e) = r { tracing::warn!("file origin not recorded for {file_id}: {e}"); }
+}
+
+/// Take an origin form field (same names as `/FileService/upload`). Returns
+/// false when `key` isn't one of them.
+pub fn take_form_field(x: &mut Extra, key: &str, val: String) -> bool {
+    let slot = match key {
+        "systemCode" | "sourceSystem" => &mut x.source_system,
+        "userId" | "username" | "uploadedBy" | "sourceUser" => &mut x.source_user,
+        "orgCode" | "departmentCode" | "agencyCode" => &mut x.org_code,
+        "refNo" | "referenceNo" | "documentNo" | "requestNo" => &mut x.ref_no,
+        "screenCode" | "sourceScreen" | "pageCode" => &mut x.screen,
+        _ => return false,
+    };
+    *slot = Some(val);
+    true
+}
+
+/// True for the form field names `take_form_field` accepts.
+pub fn is_form_field(key: &str) -> bool {
+    take_form_field(&mut Extra::default(), key, String::new())
+}
+
+/// Fill the gaps in `a` from `b` (form fields win over headers).
+pub fn merge(a: Extra, b: Extra) -> Extra {
+    Extra {
+        source_system: a.source_system.or(b.source_system),
+        source_user: a.source_user.or(b.source_user),
+        org_code: a.org_code.or(b.org_code),
+        ref_no: a.ref_no.or(b.ref_no),
+        screen: a.screen.or(b.screen),
+        client_ip: a.client_ip.or(b.client_ip),
+    }
 }
 
 /// Origin fields a caller may send as headers on any upload.

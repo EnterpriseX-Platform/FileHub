@@ -247,6 +247,11 @@ paths:
                 status:    { type: string, enum: [Draft, Review, Approved, Archived] }
                 owner:     { type: string }
                 tags:      { type: string, description: "JSON array string, e.g. [\"contract\",\"2026\"]" }
+                systemCode: { type: string, description: "Origin: source system code (also X-FileHub-Source)" }
+                userId:     { type: string, description: "Origin: person who sent it in the source system (also X-FileHub-User). Ignored for a signed-in web session — the account itself is recorded." }
+                orgCode:    { type: string, description: "Origin: organisation code (also X-FileHub-Org)" }
+                refNo:      { type: string, description: "Origin: reference number, e.g. request or document no. (also X-FileHub-Ref)" }
+                screenCode: { type: string, description: "Origin: screen it was sent from (also X-FileHub-Screen)" }
             encoding:
               file: { contentType: application/octet-stream }
       responses:
@@ -262,6 +267,97 @@ paths:
           headers:
             Retry-After: { description: Seconds until the next one-minute window, schema: { type: integer } }
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  /api/files/{id}/origin:
+    parameters: [{ $ref: "#/components/parameters/FileId" }]
+    get:
+      tags: [Files]
+      summary: Where a file came from
+      description: |
+        Recorded once at upload; nobody can edit it afterwards. Shown in the file's
+        Details panel (Origin) and matched by Search.
+
+        | Value | Form field (`/api/files`, `/api/files/batch`, `/FileService/upload`) | Header (any upload) |
+        |---|---|---|
+        | Source system code | `systemCode` / `sourceSystem` | `X-FileHub-Source` |
+        | Person who sent it in the source system | `userId` / `username` / `uploadedBy` / `sourceUser` | `X-FileHub-User` |
+        | Organisation code | `orgCode` / `departmentCode` / `agencyCode` | `X-FileHub-Org` |
+        | Reference number | `refNo` / `referenceNo` / `documentNo` / `requestNo` | `X-FileHub-Ref` |
+        | Screen | `screenCode` / `sourceScreen` / `pageCode` | `X-FileHub-Screen` |
+
+        `channel` is `web` (signed-in person; `source_user` is their account), `api`
+        (API key) or `connector` (with `connector_name`). Form fields win over headers.
+      responses:
+        "200":
+          description: Origin (all fields may be null except channel and created_at)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  channel: { type: string, enum: [web, api, connector] }
+                  connector_name: { type: string, nullable: true }
+                  source_system: { type: string, nullable: true }
+                  source_user: { type: string, nullable: true }
+                  org_code: { type: string, nullable: true }
+                  ref_no: { type: string, nullable: true }
+                  screen: { type: string, nullable: true }
+                  created_at: { type: string, format: date-time }
+        "404": { description: No origin recorded (file uploaded before origins were kept) }
+  /FileService/upload:
+    post:
+      tags: [Upload]
+      summary: Upload from a source system (compatible with the earlier file service)
+      description: |
+        `multipart/form-data` with `file` plus the origin fields listed under
+        `GET /api/files/{id}/origin`, and optionally `fiscalYear`, `stageCode`,
+        `stageName`, `parentFolderId`. With a known source system and `orgCode` the
+        file is filed under `<year>/<ministry>/<organisation>/<main>/<system>`; an
+        unknown organisation code files it under "Unassigned organisation" until that
+        organisation is registered, then it is moved to its folder automatically.
+      responses:
+        "200": { description: "Old-service shape: {success, status, message, data:{id, file_name, ...}}" }
+  /FileService/moveFileToTrash:
+    post:
+      tags: [Trash]
+      summary: Send a file (or folder) to Trash — for source systems
+      description: |
+        Call this when a person removes an attachment in the source system (before
+        or after saving), so the file doesn't stay in FileHub. Body
+        `{"fileId": "...", "type": "FILE" | "DIRECTORY"}`. Restorable from Trash until
+        it is emptied. Same rules as any delete (a status-locked file needs Manage).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fileId]
+              properties:
+                fileId: { type: string }
+                type: { type: string, enum: [FILE, DIRECTORY] }
+      responses:
+        "200": { description: "{status: 200, success: true, message}" }
+        "404": { description: File not found }
+        "409": { description: "content_locked: the file's status locks it" }
+  /FileService/deleteFile:
+    post:
+      tags: [Trash]
+      summary: Delete a file — compatible with the earlier file service
+      description: |
+        Body `{"fileId": "..."}`. Sends the file to Trash (same as moveFileToTrash).
+        Unknown id: 200 with `success: false, message: "not found fileId."` as the
+        earlier service answered.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fileId]
+              properties:
+                fileId: { type: string }
+      responses:
+        "200": { description: "{success: true|false, message}" }
   /api/files/batch:
     post:
       tags: [Files, Upload]

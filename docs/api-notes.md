@@ -26,7 +26,7 @@ Every upload records its origin once; nobody can edit it afterwards.
 `GET /api/files/:id/origin` returns it (the file's Details panel shows it, and
 Search matches on these values).
 
-| Field | Form field (`/FileService/upload`) | Header (any upload) |
+| Field | Form field (`/api/files`, `/api/files/batch`, `/FileService/upload`) | Header (any upload) |
 |---|---|---|
 | Source system code | `systemCode` / `sourceSystem` | `X-FileHub-Source` |
 | Person who sent it in the source system | `userId` / `username` / `uploadedBy` / `sourceUser` | `X-FileHub-User` |
@@ -35,6 +35,21 @@ Search matches on these values).
 | Source screen | `screenCode` / `sourceScreen` / `pageCode` (else the uploading page) | `X-FileHub-Screen` |
 
 `channel` is `web`, `api` (API key) or `connector`, with the connector's name.
+For `web` (a signed-in person) the person is their own account; a typed
+`userId` is ignored.
+
+A file filed under "Unassigned organisation" because its organisation code
+wasn't registered yet moves to that organisation's folder automatically (within
+10 minutes) once the organisation is added.
+
+## Removing a file from a source system
+
+FileHub keeps a file until someone deletes it; it can't tell when a source
+system stops using one. When a person removes an attachment in the source
+system (before or after saving), the source system calls
+`POST /FileService/moveFileToTrash {"fileId": "...", "type": "FILE"}` (or the
+older `POST /FileService/deleteFile {"fileId": "..."}`). The file goes to Trash
+and can be restored until Trash is emptied.
 
 ## Statuses per basket
 

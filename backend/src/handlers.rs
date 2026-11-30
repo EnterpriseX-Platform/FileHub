@@ -705,6 +705,11 @@ async fn read_one_upload(s: &AppState, multipart: &mut Multipart) -> Result<Uplo
             "category_code" => f.category_code = Some(field.text().await.map_err(|e| ApiError::BadRequest(e.to_string()))?),
             "encrypt"   => f.encrypt_file = matches!(field.text().await.map_err(|e| ApiError::BadRequest(e.to_string()))?.trim(), "1" | "true" | "yes" | "on"),
             "fields"    => f.fields    = Some(field.text().await.map_err(|e| ApiError::BadRequest(e.to_string()))?),
+            other if crate::origin::is_form_field(other) => {
+                let key = other.to_string();
+                let val = field.text().await.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                crate::origin::take_form_field(f.origin.get_or_insert_with(Default::default), &key, val);
+            }
             _ => {}
         }
     }
@@ -1052,7 +1057,7 @@ pub async fn upload_file(
     // Refuse over-limit callers before taking their bytes.
     { let _step = crate::admission::Phase::Checks.enter(); crate::auth::upload_rate_limit(&s.db, &user.0.id).await?; }
     let mut fields = { let _step = crate::admission::Phase::ReadingBody.enter(); read_one_upload(&s, &mut multipart).await? };
-    fields.origin = Some(crate::origin::from_headers(&headers));
+    fields.origin = Some(crate::origin::merge(fields.origin.take().unwrap_or_default(), crate::origin::from_headers(&headers)));
     if let Some(ref sid) = fields.system_id {
         let _step = crate::admission::Phase::Checks.enter();
         crate::auth::ensure_system_access(&s.db, &user.0, sid).await?;
@@ -1064,6 +1069,7 @@ pub async fn upload_file(
 pub async fn upload_batch(
     State(s): State<Arc<AppState>>,
     user: AuthUser,
+    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> ApiResult<Json<Vec<File>>> {
     crate::auth::require_role(&user.0, &["admin", "editor"])?;
@@ -1087,6 +1093,7 @@ pub async fn upload_batch(
                     category_code: shared.category_code.clone(),
                     fields:    shared.fields.clone(),
                     encrypt_file: shared.encrypt_file,
+                    origin: Some(crate::origin::merge(shared.origin.clone().unwrap_or_default(), crate::origin::from_headers(&headers))),
                     ..Default::default()
                 };
                 one.name = field.file_name().map(str::to_string);
@@ -1111,6 +1118,11 @@ pub async fn upload_batch(
             "category_code" => shared.category_code = Some(field.text().await.map_err(|e| ApiError::BadRequest(e.to_string()))?),
             "encrypt"   => shared.encrypt_file = matches!(field.text().await.map_err(|e| ApiError::BadRequest(e.to_string()))?.trim(), "1" | "true" | "yes" | "on"),
             "fields"    => shared.fields    = Some(field.text().await.map_err(|e| ApiError::BadRequest(e.to_string()))?),
+            other if crate::origin::is_form_field(other) => {
+                let key = other.to_string();
+                let val = field.text().await.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                crate::origin::take_form_field(shared.origin.get_or_insert_with(Default::default), &key, val);
+            }
             _ => {}
         }
     }

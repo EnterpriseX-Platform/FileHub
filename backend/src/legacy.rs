@@ -111,6 +111,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/FileService/getFiles", get(get_files))
         .route("/FileService/rename", post(rename))
         .route("/FileService/moveFileToTrash", post(move_to_trash))
+        .route("/FileService/deleteFile", post(delete_file_compat))
         // The old service's ingress allowed client-max-body-size 2048m ⇒ a much lower
         // cap would make large uploads that used to work start failing after the
         // switch-over (a regression people would blame on FileHub). Tune it with
@@ -817,6 +818,32 @@ async fn move_to_trash(
         "success": true,
         "message": format!("move file to trash:{} successfully", b.file_id),
     })))
+}
+
+#[derive(Deserialize)]
+struct DeleteBody {
+    #[serde(rename = "fileId")]
+    file_id: String,
+}
+
+/// `POST /FileService/deleteFile {fileId}` — the old service's delete. Here it
+/// sends the file to Trash (restorable until Trash is emptied), with the same
+/// checks as any delete. Answers in the old shape: 200 with success true/false.
+async fn delete_file_compat(
+    State(s): State<Arc<AppState>>,
+    MaybeAuthUser(who): MaybeAuthUser,
+    headers: HeaderMap,
+    Json(b): Json<DeleteBody>,
+) -> ApiResult<Json<Value>> {
+    let user = who_is(&s, &headers, who, true).await?;
+    let Some(f) = find_file(&s, &b.file_id).await? else {
+        return Ok(Json(json!({ "status": 200, "success": false, "isSuccess": false, "message": "not found fileId." })));
+    };
+    crate::handlers::delete_file(
+        State(s.clone()), crate::auth::AuthUser(user), axum::extract::Path(f.id),
+        Query(crate::handlers::DeleteQuery { hard: None }),
+    ).await?;
+    Ok(Json(json!({ "status": 200, "success": true, "isSuccess": true, "message": "delete file Successfully." })))
 }
 
 #[cfg(test)]
