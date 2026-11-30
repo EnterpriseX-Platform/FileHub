@@ -217,6 +217,8 @@ export function BasketView({ basketId }: { basketId: string }) {
   const doNewFolder = () => setModal(<NewFolderModal onClose={() => setModal(null)}
     onSubmit={async ({ name, versioning, encrypted, encryption }) => { await api("/folders", { method: "POST", json: { name, system_id: basketId, parent_id: folderId, versioning, encrypted, encryption } }); toast({ text: `Folder ${name} created` }); refresh(); nav.reload(); }} />);
   const useSt = settings?.use_statuses !== false;
+  // A file whose status locks it stays where it is unless you have Manage (same rule as the API).
+  const lockedHere = (id: string) => { const f = files?.find((x) => x.id === id); return useSt && !!f && !!settings?.statuses.find((st) => st.code === f.status)?.locks_content && !fManage(id); };
   const doStatus = (f: FileRow) => setModal(<StatusModal fileId={f.id} fileName={f.name} onClose={() => setModal(null)} onDone={refresh} />);
 
   // Keyboard: Delete removes the selection, Escape closes the panel / clears selection.
@@ -345,7 +347,7 @@ export function BasketView({ basketId }: { basketId: string }) {
               <span className="cx-spacer" />
               {selFiles.length === 1 && selFolders.length === 0 && <a className="cx-btn" href={`${BASE_PATH}/api/files/${selFiles[0]}/download`}><I.download /><span className="cx-hide-sm">Download</span></a>}
               <Btn onClick={() => addToDownloads([...selFiles.map((id) => ({ kind: "file" as const, id })), ...selFolders.map((id) => ({ kind: "folder" as const, id }))])}><I.add /><span className="cx-hide-sm">Add to download list</span></Btn>
-              {canEdit && <Btn onClick={() => doMove(selFiles, selFolders)}><I.move /><span className="cx-hide-sm">Move</span></Btn>}
+              {canEdit && !selFiles.some(lockedHere) && <Btn onClick={() => doMove(selFiles, selFolders)}><I.move /><span className="cx-hide-sm">Move</span></Btn>}
               {sel.length === 1 && <Btn onClick={() => {
                 const s = sel[0];
                 const name = s.kind === "file" ? files?.find((f) => f.id === s.id)?.name : kids.find((f) => f.id === s.id)?.name;
@@ -440,7 +442,7 @@ export function BasketView({ basketId }: { basketId: string }) {
                           { label: "Add to download list", icon: <I.add />, onClick: () => addToDownloads([{ kind: "file", id: f.id }]) },
                           ...(fEdit(f.id) && !locks ? [{ label: "Rename", icon: <I.edit />, onClick: () => setModal(<NameModal title="Rename file" action="Rename" initial={f.name} onClose={() => setModal(null)}
                             onSubmit={async (name) => { await api(`/files/${f.id}`, { method: "PATCH", json: { name } }); toast({ text: "File renamed." }); refresh(); }} />) }] : []),
-                          ...(fEdit(f.id) ? [{ label: "Move", icon: <I.move />, onClick: () => doMove([f.id], []) }] : []),
+                          ...(fEdit(f.id) && (!locks || fManage(f.id)) ? [{ label: "Move", icon: <I.move />, onClick: () => doMove([f.id], []) }] : []),
                           { label: "Share", icon: <I.share />, onClick: () => doShare("file", f.id, f.name) },
                           ...(useSt && fEdit(f.id) ? [{ label: "Change status", icon: <I.review />, onClick: () => doStatus(f) }] : []),
                           ...(fManage(f.id) && !f.encrypted ? [{ label: "Encrypt file", icon: <I.lock />, onClick: () => setModal(<Confirm title={`Encrypt ${f.name}?`} action="Encrypt" body="The file and its earlier versions are stored encrypted. People with access open it as before."

@@ -487,6 +487,17 @@ pub fn valid_folder_name(n: &str) -> bool {
     !n.is_empty() && n.chars().count() <= 200 && !n.contains(['/', '\\']) && n != "." && n != ".."
 }
 
+/// True when some file in the folder or its sub-folders has a status that locks it.
+pub async fn folder_tree_status_locked(db: &PgPool, folder_id: &str) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        r#"WITH RECURSIVE sub(id) AS (SELECT $1::text UNION ALL SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id WHERE f.deleted_at IS NULL)
+           SELECT EXISTS (SELECT 1 FROM files fi
+                           JOIN systems sy ON sy.id = fi.system_id AND sy.use_statuses
+                           JOIN basket_statuses st ON st.system_id = fi.system_id AND st.code = fi.status AND st.locks_content
+                          WHERE fi.folder_id IN (SELECT id FROM sub) AND fi.deleted_at IS NULL)"#,
+    ).bind(folder_id).fetch_one(db).await?)
+}
+
 /// True when the file's current status locks its content (no new versions, no rename).
 pub async fn content_locked(db: &PgPool, sys: &str, status: &str) -> Result<bool, ApiError> {
     Ok(sqlx::query_scalar::<_, bool>("SELECT st.locks_content FROM basket_statuses st JOIN systems sy ON sy.id = st.system_id WHERE st.system_id = $1 AND st.code = $2 AND sy.use_statuses")
@@ -617,6 +628,26 @@ pub async fn move_items(
     acl::require_folder(&s.db, &user.0, &tsys, tfld.as_deref(), EDIT).await?;
     let target_bucket: String = sqlx::query_scalar("SELECT bucket FROM systems WHERE id = $1 AND deleted_at IS NULL AND status <> 'paused'")
         .bind(&tsys).fetch_optional(&s.db).await?.ok_or_else(|| bad("The destination basket doesn't accept files."))?;
+
+    // A status that locks a file also keeps it where it is: only Manage (who can
+    // change the status) may move it, alone or inside its folder. Checked for the
+    // whole selection first so nothing moves when part of it is refused.
+    for fid in &b.folder_ids {
+        let fsys: Option<String> = sqlx::query_scalar("SELECT system_id FROM folders WHERE id = $1 AND deleted_at IS NULL")
+            .bind(fid).fetch_optional(&s.db).await?;
+        let fsys = fsys.ok_or(ApiError::NotFound)?;
+        let lvl = acl::require_folder(&s.db, &user.0, &fsys, Some(fid), EDIT).await?;
+        if lvl < acl::MANAGE && folder_tree_status_locked(&s.db, fid).await? {
+            return Err(ApiError::ContentLocked("This folder holds files whose status locks them. Someone with Manage access can change their status or move the folder.".into()));
+        }
+    }
+    for id in &b.file_ids {
+        let lvl = acl::require_file(&s.db, &user.0, *id, EDIT).await?;
+        let (fsys, st): (String, String) = sqlx::query_as("SELECT system_id, status FROM files WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+        if lvl < acl::MANAGE && content_locked(&s.db, &fsys, &st).await? {
+            return Err(ApiError::ContentLocked("This file's status locks it. Someone with Manage access can change the status or move it.".into()));
+        }
+    }
 
     // Folders: no cycles; collect each subtree.
     let mut moved_folders = 0;

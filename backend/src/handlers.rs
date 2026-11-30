@@ -1929,6 +1929,10 @@ pub async fn patch_file(
     };
     let dest_system = new_system.as_ref().map(|x| x.id.clone()).unwrap_or_else(|| file.system_id.clone());
     if new_system.is_some() || dest_folder != file.folder_id {
+        // Same rule as POST /api/move: a status that locks the file keeps it in place below Manage.
+        if my_level < crate::acl::MANAGE && crate::basket::content_locked(&s.db, &file.system_id, &file.status).await? {
+            return Err(ApiError::ContentLocked("This file's status locks it. Someone with Manage access can change the status or move it.".into()));
+        }
         if new_system.as_ref().is_some_and(|x| x.status == "paused") {
             return Err(ApiError::BadRequest("The destination basket doesn't accept files.".into()));
         }
@@ -2158,13 +2162,7 @@ pub async fn delete_folder(
     // Same rule as deleting one file: a file whose status locks it can only be
     // removed by someone with Manage — so its folder can't be deleted around it.
     if lvl < crate::acl::MANAGE && user.0.role != "admin" {
-        let status_locked: bool = sqlx::query_scalar(
-            r#"WITH RECURSIVE sub(id) AS (SELECT $1::text UNION ALL SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id WHERE f.deleted_at IS NULL)
-               SELECT EXISTS (SELECT 1 FROM files fi
-                               JOIN systems sy ON sy.id = fi.system_id AND sy.use_statuses
-                               JOIN basket_statuses st ON st.system_id = fi.system_id AND st.code = fi.status AND st.locks_content
-                              WHERE fi.folder_id IN (SELECT id FROM sub) AND fi.deleted_at IS NULL)"#,
-        ).bind(&id).fetch_one(&s.db).await?;
+        let status_locked = crate::basket::folder_tree_status_locked(&s.db, &id).await?;
         if status_locked {
             return Err(ApiError::ContentLocked("This folder holds files whose status locks them. Someone with Manage access can change their status or delete the folder.".into()));
         }

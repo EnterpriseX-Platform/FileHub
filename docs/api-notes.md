@@ -54,7 +54,9 @@ appear in Admin → Activity log as before.
 
 - Admin pages and Reports are for administrators; other roles get 403 from
   `/api/reports/*` and a refusal page in the browser.
-- A file whose status locks content can't be sent to Trash by someone below
-  Manage (409 `content_locked`).
+- A file whose status locks content can't be sent to Trash or moved (to
+  another folder or basket, alone or inside a folder) by someone below Manage
+  (409 `content_locked`). A folder holding such files can't be deleted or moved
+  below Manage either. The web menus hide Move and Delete in those cases.
 - `POST /api/acl/levels {"ids": [...]}` returns the caller's level per file
   (0 none, 1 view, 2 edit, 3 manage); file menus are built from it.
