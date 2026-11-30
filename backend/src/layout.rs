@@ -301,8 +301,57 @@ pub async fn rename_stages(db: &PgPool, sys: &str) -> ApiResult<u64> {
 pub async fn run_worker(state: Arc<AppState>) {
     loop {
         if let Err(e) = prepare(&state.db).await { tracing::warn!("layout: couldn't prepare the year folders: {e:?}"); }
-        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        match refile_unassigned(&state.db).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("layout: filed {n} file(s) from Unassigned organisation"),
+            Err(e) => tracing::warn!("layout: couldn't re-file unassigned files: {e:?}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
     }
+}
+
+/// Files that landed in "Unassigned organisation" because the organisation code
+/// the source system sent wasn't registered yet: once that organisation exists,
+/// move them to the folder they would have got (same year and source system),
+/// with the same access for the account that uploaded them.
+pub async fn refile_unassigned(db: &PgPool) -> ApiResult<usize> {
+    let rows: Vec<(crate::Id, String, Option<String>, String)> = sqlx::query_as(
+        r#"SELECT f.id, f.tags, f.created_by, o.org_code
+             FROM files f
+             JOIN file_origin o ON o.file_id = f.id
+             JOIN orgs g ON g.code = trim(o.org_code) AND g.status = 'Active'
+            WHERE f.deleted_at IS NULL AND f.tags LIKE '%"org:unassigned"%'
+            ORDER BY f.created_at LIMIT 500"#,
+    ).fetch_all(db).await?;
+    let mut moved = 0;
+    for (id, tags, created_by, org_code) in rows {
+        let list: Vec<String> = serde_json::from_str(&tags).unwrap_or_default();
+        let tag = |k: &str| list.iter().find_map(|t| t.strip_prefix(k).map(str::to_string));
+        let Some(source) = tag("system:") else { continue };
+        let hint = Hint {
+            org_code: Some(org_code),
+            source_code: Some(source),
+            fiscal_year: tag("fy:").and_then(|y| y.parse().ok()),
+            ..Default::default()
+        };
+        let uploader: Option<User> = match &created_by {
+            Some(u) => sqlx::query_as("SELECT * FROM users WHERE id = $1").bind(u).fetch_optional(db).await?,
+            None => None,
+        };
+        let Some(p) = place(db, &hint, uploader.as_ref()).await? else { continue };
+        if p.org_id.is_none() { continue; }
+        // Keep the tags that aren't about the layout; take the new layout tags.
+        let mut new_tags: Vec<String> = list.into_iter()
+            .filter(|t| !(t.starts_with("system:") || t.starts_with("fy:") || t.starts_with("org:") || t.starts_with("stage:")))
+            .collect();
+        new_tags.extend(p.tags.iter().cloned());
+        sqlx::query("UPDATE files SET folder_id = $2, org_id = $3, tags = $4 WHERE id = $1")
+            .bind(id).bind(&p.folder_id).bind(&p.org_id).bind(serde_json::to_string(&new_tags).unwrap_or_else(|_| "[]".into()))
+            .execute(db).await?;
+        after_upload(db, &p, &id.to_string()).await?;
+        moved += 1;
+    }
+    Ok(moved)
 }
 
 // ── Admin REST ──
