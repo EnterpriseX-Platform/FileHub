@@ -226,7 +226,7 @@ export function BasketView({ basketId }: { basketId: string }) {
     const h = (e: KeyboardEvent) => {
       if (tab !== "files" || modal || (e.target as HTMLElement)?.closest("input, textarea, [role=dialog]")) return;
       if (e.key === "Escape") { if (fileParam) go({ file: null }); else setSel([]); }
-      if ((e.key === "Delete" || e.key === "Backspace") && sel.length && canEdit) { e.preventDefault(); doDelete(selFiles, selFolders); }
+      if ((e.key === "Delete" || e.key === "Backspace") && sel.length && canEdit && !selFiles.some(lockedHere)) { e.preventDefault(); doDelete(selFiles, selFolders); }
     };
     document.addEventListener("keydown", h);
     return () => document.removeEventListener("keydown", h);
@@ -354,7 +354,7 @@ export function BasketView({ basketId }: { basketId: string }) {
                 doShare(s.kind, s.id, name ?? "");
               }}><I.share /><span className="cx-hide-sm">Share</span></Btn>}
               {useSt && selFiles.length === 1 && selFolders.length === 0 && <Btn onClick={() => { const f = files?.find((x) => x.id === selFiles[0]); if (f) doStatus(f); }}><I.review /><span className="cx-hide-sm">Change status</span></Btn>}
-              {canEdit && <Btn onClick={() => doDelete(selFiles, selFolders)}><I.trash /><span className="cx-hide-sm">Delete</span></Btn>}
+              {canEdit && !selFiles.some(lockedHere) && <Btn onClick={() => doDelete(selFiles, selFolders)}><I.trash /><span className="cx-hide-sm">Delete</span></Btn>}
               <Btn className="cx-sel-cancel" onClick={() => setSel([])}>Cancel</Btn>
             </div>
           ) : (
