@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { api, bytes, fromGbField, toGbField, useApi, when } from "@/lib/fh";
 import { useNav } from "./shell";
-import { Btn, Confirm, Dropdown, Empty, I, Modal, Note, OverflowMenu, SearchBar, SkeletonRows, Tag, TextField, useFilter, useToast } from "./ui";
+import { Btn, Confirm, Dropdown, Empty, I, Modal, Note, OverflowMenu, Pager, SearchBar, SkeletonRows, Tag, TextField, useFilter, usePageSize, useToast } from "./ui";
 
 const ROLE_LABEL: Record<string, string> = { admin: "Admin", editor: "Editor", viewer: "Viewer" };
 const ROLE_OPTS = [
@@ -20,7 +20,8 @@ type Member = {
 type Org = { id: string; name: string; code: string; tier: string; system_id: string | null; status: string; quota_bytes: number };
 
 function useOrgs(): Org[] {
-  return useApi<Org[]>("/orgs").data ?? [];
+  // Every agency (there are several hundred) — not just the API's default first page.
+  return useApi<Org[]>("/orgs?limit=2000").data ?? [];
 }
 
 // ───────────────────────────── People ─────────────────────────────
@@ -136,11 +137,25 @@ function PersonModal({ person, orgs, onClose, onSaved }: { person?: Member; orgs
 export function AdminAgencies() {
   const nav = useNav();
   const toast = useToast();
-  const { data: rows, err, reload: load } = useApi<Org[]>("/orgs");
+  // Search and paging on the server, so every agency can be found (not only the first page).
   const [q, setQ] = React.useState("");
+  const [qDeb, setQDeb] = React.useState("");
+  const [page, setPage] = React.useState(0);
+  const [size, setSize] = usePageSize("agencies");
+  React.useEffect(() => { const t = setTimeout(() => { setQDeb(q.trim()); setPage(0); }, 300); return () => clearTimeout(t); }, [q]);
+  const [rows, setRows] = React.useState<Org[] | null>(null);
+  const [err, setErr] = React.useState<string | null>(null);
+  const [tick, setTick] = React.useState(0);
+  const load = () => setTick((t) => t + 1);
+  React.useEffect(() => {
+    setRows(null);
+    const p = new URLSearchParams({ limit: String(size + 1), offset: String(page * size) });
+    if (qDeb) p.set("q", qDeb);
+    api<Org[]>(`/orgs?${p}`).then((r) => { setRows(r); setErr(null); }).catch((e) => { setErr((e as Error).message); setRows([]); });
+  }, [qDeb, page, size, tick]);
   const [edit, setEdit] = React.useState<Org | null>(null);
   const [gb, setGb] = React.useState("");
-  const shown = useFilter(rows, q, (o) => `${o.name} ${o.code}`);
+  const shown = (rows ?? []).slice(0, size);
   return (
     <>
       <SearchBar value={q} onChange={setQ} placeholder="Search agency name or code" />
@@ -165,6 +180,7 @@ export function AdminAgencies() {
         </table>
         {rows && shown.length === 0 && <Empty icon={<I.user size={20} />}>No agencies match</Empty>}
       </div>
+      {rows && (page > 0 || rows.length > size) && <Pager page={page} size={size} total={null} more={rows.length > size} onPage={setPage} onSize={(n) => { setSize(n); setPage(0); }} />}
       {edit && (
         <Modal title={`Storage limit — ${edit.name}`} size="narrow" onClose={() => setEdit(null)} footer={<>
           <Btn kind="secondary" onClick={() => setEdit(null)}>Cancel</Btn>

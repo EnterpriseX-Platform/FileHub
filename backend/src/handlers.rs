@@ -363,13 +363,13 @@ pub async fn list_orgs(
 ) -> ApiResult<Json<Vec<Org>>> {
     let limit  = q.limit.unwrap_or(200).min(2000).max(1);
     let offset = q.offset.unwrap_or(0).max(0);
-    let rows: Vec<Org> = if let Some(sid) = q.system_id {
-        sqlx::query_as("SELECT * FROM orgs WHERE system_id = $1 ORDER BY name LIMIT $2 OFFSET $3")
-            .bind(sid).bind(limit).bind(offset).fetch_all(&s.db).await?
-    } else {
-        sqlx::query_as("SELECT * FROM orgs ORDER BY name LIMIT $1 OFFSET $2")
-            .bind(limit).bind(offset).fetch_all(&s.db).await?
-    };
+    let term = q.q.as_deref().map(str::trim).filter(|v| !v.is_empty())
+        .map(|t| format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+    let rows: Vec<Org> = sqlx::query_as(
+        "SELECT * FROM orgs WHERE ($1::text IS NULL OR system_id = $1)
+            AND ($2::text IS NULL OR name ILIKE $2 OR code ILIKE $2)
+          ORDER BY name LIMIT $3 OFFSET $4",
+    ).bind(q.system_id).bind(term).bind(limit).bind(offset).fetch_all(&s.db).await?;
     Ok(Json(rows))
 }
 

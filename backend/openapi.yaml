@@ -711,8 +711,15 @@ paths:
   /api/orgs:
     get:
       tags: [Systems & Orgs]
-      summary: List orgs (filter by ?system_id=)
-      parameters: [{ name: system_id, in: query, schema: { type: string } }]
+      summary: List agencies (search by name or code, paged)
+      description: |
+        Returns at most `limit` agencies (default 200, maximum 2000), ordered by name.
+        To get every agency, page with `offset` or pass `limit=2000`; to find one, use `q`.
+      parameters:
+        - { name: system_id, in: query, schema: { type: string } }
+        - { name: q, in: query, description: Text in the agency name or code, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 2000 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses: { "200": { description: Orgs, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Org" } } } } } }
   /api/orgs/{id}/quota:
     parameters: [{ name: id, in: path, required: true, schema: { type: string } }]

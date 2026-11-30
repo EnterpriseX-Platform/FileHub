@@ -231,6 +231,8 @@ pub struct FilesQuery {
 #[derive(Debug, Deserialize)]
 pub struct OrgsQuery {
     pub system_id: Option<String>,
+    /// Text in the agency name or code (server-side search, so every agency is reachable).
+    pub q: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
