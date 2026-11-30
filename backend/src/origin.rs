@@ -19,6 +19,9 @@ pub struct Extra {
     pub ref_no: Option<String>,
     pub screen: Option<String>,
     pub client_ip: Option<String>,
+    /// How the request signed in, when the caller knows: Some(true) = API key /
+    /// bearer token, Some(false) = a web session. None = decide from the account.
+    pub via_key: Option<bool>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -44,10 +47,11 @@ pub async fn record(db: &PgPool, file_id: &str, actor: Option<&str>, x: Extra) {
             .bind(a).fetch_optional(db).await.ok().flatten(),
         None => None,
     };
-    let is_key: bool = match actor {
-        Some(a) => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_keys WHERE user_id = $1)")
+    let is_key: bool = match (x.via_key, actor) {
+        (Some(k), _) => k,
+        (None, Some(a)) => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_keys WHERE user_id = $1)")
             .bind(a).fetch_one(db).await.unwrap_or(false),
-        None => false,
+        (None, None) => false,
     };
     let channel = if conn.is_some() { "connector" } else if is_key { "api" } else { "web" };
     // Someone signed in on the web is the sender: record their account, not a name they typed.
@@ -97,6 +101,7 @@ pub fn merge(a: Extra, b: Extra) -> Extra {
         ref_no: a.ref_no.or(b.ref_no),
         screen: a.screen.or(b.screen),
         client_ip: a.client_ip.or(b.client_ip),
+        via_key: a.via_key.or(b.via_key),
     }
 }
 
@@ -110,6 +115,7 @@ pub fn from_headers(h: &axum::http::HeaderMap) -> Extra {
         ref_no: g("x-filehub-ref"),
         screen: g("x-filehub-screen"),
         client_ip: g("x-forwarded-for").map(|v| v.split(',').next().unwrap_or("").trim().to_string()),
+        via_key: Some(g("authorization").is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("bearer "))),
     }
 }
 

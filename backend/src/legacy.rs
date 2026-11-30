@@ -425,6 +425,7 @@ async fn upload(
         person_upload: false,
         origin: Some({
             let mut x = crate::origin::from_headers(&headers);
+            x.via_key = None; // the channel here comes from the account (connector) as before
             x.source_system = up.source_code.clone().or(x.source_system);
             x.org_code = up.org_code.clone().or(x.org_code);
             x.source_user = up.source_user.clone().or(x.source_user);
