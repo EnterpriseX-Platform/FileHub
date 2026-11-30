@@ -1,0 +1,110 @@
+# FileHub on a QA cluster: Postgres + API + web in one namespace, behind ingress-nginx with
+# cert-manager. Placeholders (__NS__, __HOST__, __STORAGE_CLASS__, __TLS_ISSUER__) are filled
+# in by deploy/qa/Jenkinsfile. Applied on the first install only; later builds set images.
+apiVersion: v1
+kind: Namespace
+metadata: { name: __NS__ }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: filehub-postgres-pvc, namespace: __NS__ }
+spec: { accessModes: [ReadWriteOnce], storageClassName: __STORAGE_CLASS__, resources: { requests: { storage: 5Gi } } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: filehub-storage-pvc, namespace: __NS__ }
+spec: { accessModes: [ReadWriteMany], storageClassName: __STORAGE_CLASS__, resources: { requests: { storage: 20Gi } } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: filehub-postgres, namespace: __NS__ }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: filehub-postgres } }
+  template:
+    metadata: { labels: { app: filehub-postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - { name: POSTGRES_USER, value: filehub }
+            - { name: POSTGRES_DB, value: filehub }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: filehub-secret, key: POSTGRES_PASSWORD } } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports: [{ containerPort: 5432 }]
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: filehub-postgres-pvc } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: filehub-postgres, namespace: __NS__ }
+spec: { selector: { app: filehub-postgres }, ports: [{ port: 5432 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: filehub-api, namespace: __NS__ }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: filehub-api } }
+  template:
+    metadata: { labels: { app: filehub-api } }
+    spec:
+      containers:
+        - name: filehub-api
+          image: filehub-api:placeholder
+          envFrom: [{ secretRef: { name: filehub-secret } }, { configMapRef: { name: filehub-config } }]
+          ports: [{ containerPort: 8090 }]
+          readinessProbe: { httpGet: { path: /fh/api/health, port: 8090 }, periodSeconds: 10 }
+          volumeMounts: [{ name: storage, mountPath: /data/storage }]
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }
+      volumes: [{ name: storage, persistentVolumeClaim: { claimName: filehub-storage-pvc } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: filehub-api, namespace: __NS__ }
+spec: { selector: { app: filehub-api }, ports: [{ port: 8090 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: filehub-web, namespace: __NS__ }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: filehub-web } }
+  template:
+    metadata: { labels: { app: filehub-web } }
+    spec:
+      containers:
+        - name: filehub-web
+          image: filehub-web:placeholder
+          env: [{ name: BACKEND_URL, value: "http://filehub-api:8090" }]
+          ports: [{ containerPort: 3000 }]
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: filehub-web, namespace: __NS__ }
+spec: { selector: { app: filehub-web }, ports: [{ port: 3000 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: filehub
+  namespace: __NS__
+  annotations:
+    cert-manager.io/cluster-issuer: __TLS_ISSUER__
+    nginx.ingress.kubernetes.io/app-root: /filehub
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+spec:
+  ingressClassName: nginx
+  tls: [{ hosts: [__HOST__], secretName: filehub-tls }]
+  rules:
+    - host: __HOST__
+      http:
+        paths:
+          - { path: /fh, pathType: Prefix, backend: { service: { name: filehub-api, port: { number: 8090 } } } }
+          - { path: /FileService, pathType: Prefix, backend: { service: { name: filehub-api, port: { number: 8090 } } } }
+          - { path: /, pathType: Prefix, backend: { service: { name: filehub-web, port: { number: 3000 } } } }

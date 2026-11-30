@@ -1,0 +1,141 @@
+// FileHub → a QA cluster: build the API and web images, push them, and roll them out.
+// Everything site-specific comes in as parameters (host, image repository, namespace,
+// credentials), so this file works for any cluster with ingress-nginx and cert-manager.
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        timeout(time: 60, unit: 'MINUTES')
+    }
+
+    parameters {
+        choice(name: 'COMPONENT', choices: ['both', 'api', 'web'], description: 'Which images to build and roll out')
+        booleanParam(name: 'DEPLOY',             defaultValue: true,              description: 'Deploy after the images are pushed')
+        string(name: 'PUBLIC_HOST',              defaultValue: 'filehub.example.com', description: 'Host name FileHub is served on (TLS via cert-manager)')
+        string(name: 'IMAGE_REPO',               defaultValue: 'filehub',          description: 'Registry namespace; images become <repo>/filehub-<part>:<tag>')
+        string(name: 'KUBE_NAMESPACE',           defaultValue: 'filehub',          description: 'Kubernetes namespace (created if missing)')
+        string(name: 'STORAGE_CLASS',            defaultValue: 'standard',         description: 'StorageClass for the database and file storage (file storage needs ReadWriteMany)')
+        string(name: 'TLS_ISSUER',               defaultValue: 'letsencrypt-prod', description: 'cert-manager ClusterIssuer')
+        string(name: 'KUBECONFIG_CREDENTIAL_ID', defaultValue: 'kubeconfig',       description: 'Jenkins secret-file credential with the kubeconfig')
+        string(name: 'DOCKER_CREDENTIAL_ID',     defaultValue: 'docker-credential', description: 'Jenkins credential for the image registry')
+        string(name: 'ADMIN_CREDENTIAL_ID',      defaultValue: 'filehub-qa-admin', description: 'Jenkins username/password credential for the first administrator')
+        string(name: 'ENV_LABEL',                defaultValue: 'QA',               description: 'Label shown on the sign-in page')
+    }
+
+    stages {
+        stage('Version') {
+            steps {
+                script {
+                    def sha = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                    def ts  = new Date().format('yyyyMMdd.HHmm', TimeZone.getTimeZone('Asia/Bangkok'))
+                    env.TAG   = "v1.${ts}-${sha}"
+                    env.PARTS = params.COMPONENT == 'both' ? 'api web' : params.COMPONENT
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.TAG} ${params.COMPONENT}"
+                }
+            }
+        }
+
+        stage('Build & push') {
+            steps {
+                script {
+                    docker.withRegistry('', params.DOCKER_CREDENTIAL_ID) {
+                        env.PARTS.split(' ').each { p ->
+                            def img = "${params.IMAGE_REPO}/filehub-${p}:${env.TAG}"
+                            if (p == 'api') {
+                                sh "docker build --pull --platform=linux/amd64 -t ${img} -f backend/Dockerfile backend/"
+                            } else {
+                                sh "docker build --pull --platform=linux/amd64 --build-arg BACKEND_URL=http://filehub-api:8090 -t ${img} -f frontend/Dockerfile frontend/"
+                            }
+                            sh "docker push ${img}"
+                            sh "docker rmi ${img} || true"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Deploy') {
+            when { expression { params.DEPLOY } }
+            steps {
+                withCredentials([file(credentialsId: params.KUBECONFIG_CREDENTIAL_ID, variable: 'KUBECONFIG'),
+                                 usernamePassword(credentialsId: params.ADMIN_CREDENTIAL_ID, usernameVariable: 'ADMIN_EMAIL', passwordVariable: 'ADMIN_PASSWORD')]) {
+                    sh '''
+                    set -e
+                    NS="$KUBE_NAMESPACE"
+                    kubectl get namespace "$NS" >/dev/null 2>&1 || kubectl create namespace "$NS"
+                    if ! kubectl -n "$NS" get secret filehub-secret >/dev/null 2>&1; then
+                        set +x   # never echo the generated secrets into the build log
+                        hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \\n'; }
+                        PG=$(hex 24)
+                        kubectl -n "$NS" create secret generic filehub-secret \
+                          --from-literal=POSTGRES_PASSWORD="$PG" \
+                          --from-literal=DATABASE_URL="postgres://filehub:$PG@filehub-postgres:5432/filehub" \
+                          --from-literal=JWT_SECRET="$(hex 32)" \
+                          --from-literal=WOPI_SECRET="$(hex 32)" \
+                          --from-literal=STORAGE_ENC_KEY="$(hex 32)" >/dev/null
+                        echo "Secret filehub-secret created (keep a copy of STORAGE_ENC_KEY: files can't be read without it)"
+                        set -x
+                    fi
+                    kubectl -n "$NS" create configmap filehub-config \
+                      --from-literal=PUBLIC_BASE_URL="https://$PUBLIC_HOST/filehub" \
+                      --from-literal=CORS_ORIGIN="https://$PUBLIC_HOST" \
+                      --from-literal=COOKIE_SECURE=true \
+                      --from-literal=LOCAL_LOGIN=on \
+                      --from-literal=ENV_LABEL="$ENV_LABEL" \
+                      --from-literal=STORAGE_ROOT=/data/storage \
+                      --from-literal=RUST_LOG=info \
+                      --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+                    # first install only: a later apply would put the placeholder images back
+                    if ! kubectl -n "$NS" get deployment filehub-api >/dev/null 2>&1; then
+                        echo "First install into $NS"
+                        sed -e "s/__NS__/$NS/g" -e "s/__HOST__/$PUBLIC_HOST/g" \
+                            -e "s/__STORAGE_CLASS__/$STORAGE_CLASS/g" -e "s/__TLS_ISSUER__/$TLS_ISSUER/g" \
+                            deploy/qa/k8s.yaml | kubectl apply -f -
+                    fi
+                    set +x
+                    kubectl -n "$NS" create secret generic filehub-admin \
+                      --from-literal=CONSOLE_ADMIN_EMAIL="$ADMIN_EMAIL" --from-literal=CONSOLE_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+                      --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+                    kubectl -n "$NS" set env deployment/filehub-api --from=secret/filehub-admin >/dev/null
+                    set -x
+                    for p in $PARTS; do
+                        kubectl -n "$NS" set image deployment/filehub-$p "filehub-$p=docker.io/$IMAGE_REPO/filehub-$p:$TAG"
+                    done
+                    for p in $PARTS; do
+                        if ! kubectl -n "$NS" rollout status deployment/filehub-$p --timeout=8m; then
+                            echo "Rollout of filehub-$p failed — rolling back"
+                            kubectl -n "$NS" rollout undo deployment/filehub-$p || true
+                            exit 1
+                        fi
+                    done
+                    kubectl -n "$NS" get pods -o wide
+                    '''
+                }
+            }
+        }
+
+        stage('Verify') {
+            when { expression { params.DEPLOY } }
+            steps {
+                sh '''
+                for i in $(seq 1 18); do
+                    w=$(curl -s -o /dev/null -w "%{http_code}" "https://$PUBLIC_HOST/filehub/login" || true)
+                    a=$(curl -s -o /dev/null -w "%{http_code}" "https://$PUBLIC_HOST/fh/api/health" || true)
+                    echo "web $w · api $a"
+                    [ "$w" = "200" ] && [ "$a" = "200" ] && exit 0
+                    sleep 10
+                done
+                exit 1
+                '''
+            }
+        }
+    }
+
+    post {
+        success { echo "FileHub ${env.TAG} (${params.COMPONENT}) " + (params.DEPLOY ? "deployed to https://${params.PUBLIC_HOST}/filehub" : 'pushed') }
+        failure { echo "FileHub ${env.TAG} failed — check the stage above" }
+    }
+}
