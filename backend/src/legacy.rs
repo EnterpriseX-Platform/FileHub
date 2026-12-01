@@ -112,6 +112,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/FileService/rename", post(rename))
         .route("/FileService/moveFileToTrash", post(move_to_trash))
         .route("/FileService/deleteFile", post(delete_file_compat))
+        .route("/FileService/setRefNo", post(set_ref_no))
         // The old service's ingress allowed client-max-body-size 2048m ⇒ a much lower
         // cap would make large uploads that used to work start failing after the
         // switch-over (a regression people would blame on FileHub). Tune it with
@@ -845,6 +846,45 @@ async fn delete_file_compat(
         Query(crate::handlers::DeleteQuery { hard: None }),
     ).await?;
     Ok(Json(json!({ "status": 200, "success": true, "isSuccess": true, "message": "delete file Successfully." })))
+}
+
+#[derive(Deserialize)]
+struct RefNoBody {
+    #[serde(rename = "fileIds")]
+    file_ids: Vec<String>,
+    #[serde(rename = "refNo")]
+    ref_no: String,
+}
+
+/// `POST /FileService/setRefNo {fileIds, refNo}` — fills the reference number of
+/// files attached before the source record had one (first save). Only an empty
+/// number is filled; a number already recorded is never changed. Needs Edit on each file.
+async fn set_ref_no(
+    State(s): State<Arc<AppState>>,
+    MaybeAuthUser(who): MaybeAuthUser,
+    headers: HeaderMap,
+    Json(b): Json<RefNoBody>,
+) -> ApiResult<Json<Value>> {
+    let user = who_is(&s, &headers, who, true).await?;
+    let r = b.ref_no.trim();
+    if r.is_empty() || r.len() > 200 || b.file_ids.len() > 200 {
+        return Err(ApiError::BadRequest("refNo (up to 200 characters) and up to 200 fileIds are required".into()));
+    }
+    let mut filled = 0u64;
+    for fid in &b.file_ids {
+        let Some(f) = find_file(&s, fid).await? else { continue };
+        crate::acl::require_file(&s.db, &user, f.id.clone(), crate::acl::EDIT).await?;
+        let id = f.id.to_string();
+        let n = sqlx::query("UPDATE file_origin SET ref_no = $2 WHERE file_id = $1 AND COALESCE(ref_no, '') = ''")
+            .bind(&id).bind(r).execute(&s.db).await?.rows_affected();
+        if n == 0 {
+            // No origin row yet (uploaded before origins were kept): record one with the number.
+            let n2 = sqlx::query("INSERT INTO file_origin (file_id, channel, ref_no) VALUES ($1, 'api', $2) ON CONFLICT (file_id) DO NOTHING")
+                .bind(&id).bind(r).execute(&s.db).await?.rows_affected();
+            filled += n2;
+        } else { filled += n; }
+    }
+    Ok(Json(json!({ "status": 200, "success": true, "filled": filled })))
 }
 
 #[cfg(test)]
