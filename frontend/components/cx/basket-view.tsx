@@ -99,6 +99,14 @@ export function BasketView({ basketId }: { basketId: string }) {
     return () => { off = true; };
   }, [basketId, folderId, tick]);
 
+  // Whole-basket file count for the header (the list itself counts only the folder shown).
+  const [allFiles, setAllFiles] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    fetch(`${BASE_PATH}/api/files?${new URLSearchParams({ system_id: basketId, limit: "1" })}`, { cache: "no-store" })
+      .then((r) => (r.ok ? setAllFiles(Number(r.headers.get("x-total-count") ?? 0)) : setAllFiles(null)))
+      .catch(() => setAllFiles(null));
+  }, [basketId, tick]);
+
   // Basket size against its quota (sub line).
   React.useEffect(() => {
     api<{ scopes: { scope: string; used_bytes: number; limit_bytes: number }[] }>(`/quota?system_id=${encodeURIComponent(basketId)}`)
@@ -278,7 +286,8 @@ export function BasketView({ basketId }: { basketId: string }) {
     ? (files ? [allKids.length ? plural(allKids.length, "folder") : "", plural(total, "file")].filter(Boolean).join(" · ") : "")
     : [
       !isDrive && basket ? <span key="k" className="cx-mono">{basket.bucket}</span> : null,
-      files && !q && !status && !cat ? <span key="f">{allKids.length ? `${plural(allKids.length, "folder")} · ` : ""}{plural(total, "file")}</span> : null,
+      // Basket level: whole-basket totals, like the size next to them.
+      files && !q && !status && !cat ? <span key="f">{(folders ?? []).length ? `${plural((folders ?? []).length, "folder")} · ` : ""}{plural(allFiles ?? total, "file")}</span> : null,
       usage ? <span key="s">{bytes(usage.used)}{usage.cap > 0 ? ` of ${bytes(usage.cap)}` : ""}</span> : null,
       encrypted ? <Tag key="e" color="purple">Encrypted</Tag> : null,
       basket?.vault ? <Tag key="v" color="red">Vault</Tag> : null,
