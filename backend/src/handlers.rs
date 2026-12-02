@@ -408,7 +408,10 @@ pub async fn list_files(
     }
     if let Some(v) = q.q.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
         n += 1;
-        where_sql.push_str(&format!(" AND (name ILIKE ${n} OR tags ILIKE ${n})"));
+        // Field values count too, except fields the basket marks as not searchable.
+        where_sql.push_str(&format!(" AND (name ILIKE ${n} OR tags ILIKE ${n} OR (metadata ILIKE ${n} AND EXISTS ( \
+            SELECT 1 FROM jsonb_each_text(CASE WHEN files.metadata ~ '^\\s*[{{]' THEN files.metadata::jsonb ELSE '{{}}'::jsonb END) kv \
+             WHERE kv.value ILIKE ${n} AND NOT EXISTS (SELECT 1 FROM basket_fields bf WHERE bf.system_id = files.system_id AND bf.key = kv.key AND NOT bf.searchable))))"));
         str_binds.push(format!("%{}%", v.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
     }
     // Folder scoping mirrors `list_folders` parent_id: "null"/"" = root (no
