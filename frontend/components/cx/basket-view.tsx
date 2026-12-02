@@ -117,8 +117,10 @@ export function BasketView({ basketId }: { basketId: string }) {
   React.useEffect(() => {
     let off = false;
     setFiles(null);
-    const p = new URLSearchParams({ system_id: basketId, folder_id: folderId ?? "null", sort: sort.key, dir: sort.dir, limit: String(size), offset: String(page * size) });
+    const p = new URLSearchParams({ system_id: basketId, sort: sort.key, dir: sort.dir, limit: String(size), offset: String(page * size) });
+    // Searching from the basket's top level looks through the whole basket; inside a folder, that folder only.
     if (qDeb) p.set("q", qDeb);
+    if (!(qDeb && !folderId)) p.set("folder_id", folderId ?? "null");
     if (status) p.set("status", status);
     if (cat) p.set("category", cat);
     fetch(`${BASE_PATH}/api/files?${p}`, { cache: "no-store" }).then(async (r) => {

@@ -223,13 +223,15 @@ function FiscalLayout({ basketId, isAdmin }: { basketId: string; isAdmin: boolea
   const [year, setYear] = React.useState<number | null>(null);
   const [stages, setStages] = React.useState<LStage[]>([]);
   const [stDirty, setStDirty] = React.useState(false);
+  const picked = React.useRef(false);
   const load = React.useCallback(() => {
     api<LData>(`/baskets/${encodeURIComponent(basketId)}/layout`).then((d) => {
       const x: LData = { ...d, sources: d.sources ?? [], stages: d.stages ?? [],
         settings: d.settings ?? { system_id: basketId, current_year: null, fy_start_month: 10, year_offset: 543, main_name: "Main", support_name: "Support" } };
       setL(x); setF(x); setDirty(false);
       const y = d.current_year ?? new Date().getFullYear() + 543;
-      setYear((cur) => cur ?? y);
+      // The basket's current fiscal year, unless someone picked another year in the Stages card.
+      if (!picked.current) setYear(y);
     }).catch(() => setL({ enabled: false, sources: [], stages: [] }));
   }, [basketId]);
   React.useEffect(() => { if (isAdmin) load(); else setL({ enabled: false, sources: [], stages: [] }); }, [isAdmin, load]);
@@ -327,7 +329,7 @@ function FiscalLayout({ basketId, isAdmin }: { basketId: string; isAdmin: boolea
         <div className="cx-card">
           <div className="cx-card-h"><span><b>Stages</b></span>
             <span style={{ display: "inline-flex", gap: 8 }}>
-              <Dropdown value={String(year)} options={years.map((y) => ({ value: String(y), label: String(y) }))} onChange={(v) => setYear(parseInt(v, 10))} />
+              <Dropdown value={String(year)} options={years.map((y) => ({ value: String(y), label: String(y) }))} onChange={(v) => { picked.current = true; setYear(parseInt(v, 10)); }} />
               <Btn kind="tertiary" md icon={<I.add />} disabled={srcOpts.length === 0}
                 onClick={() => { setStages([...stages, { fiscal_year: year, source: srcOpts[0]?.value ?? "", code: "", name: "" }]); setStDirty(true); }}>Add stage</Btn>
             </span></div>
