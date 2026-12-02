@@ -94,7 +94,8 @@ pub async fn settings(db: &PgPool) -> Option<Settings> {
 
 /// Every basket with the layout on.
 pub async fn all_settings(db: &PgPool) -> Vec<Settings> {
-    sqlx::query_as(&format!("SELECT {SETTINGS_COLS} FROM layout_settings WHERE enabled ORDER BY system_id"))
+    // A deleted basket's layout no longer takes files.
+    sqlx::query_as(&format!("SELECT {SETTINGS_COLS} FROM layout_settings WHERE enabled AND system_id IN (SELECT id FROM systems WHERE deleted_at IS NULL) ORDER BY system_id"))
         .fetch_all(db).await.unwrap_or_default()
 }
 
@@ -502,7 +503,7 @@ async fn basket_json(db: &PgPool, sys: &str) -> ApiResult<Value> {
     ).bind(sys).fetch_all(db).await?;
     // Another basket already files the same source system: the caller's basket wins for its own connectors only.
     let shared: Vec<(String, String)> = sqlx::query_as(
-        "SELECT s.code, y.name FROM layout_sources s JOIN layout_settings l ON l.system_id = s.system_id AND l.enabled JOIN systems y ON y.id = s.system_id
+        "SELECT s.code, y.name FROM layout_sources s JOIN layout_settings l ON l.system_id = s.system_id AND l.enabled JOIN systems y ON y.id = s.system_id AND y.deleted_at IS NULL
           WHERE s.system_id <> $1 AND upper(s.code) IN (SELECT upper(code) FROM layout_sources WHERE system_id = $1)",
     ).bind(sys).fetch_all(db).await?;
     Ok(json!({
