@@ -30,11 +30,54 @@ export function FieldInputs({ fields, values, onChange, locked = [], categories,
           return <Dropdown key={f.key} label={f.label} required={f.required} value={values[f.key] ?? ""} disabled={dis}
             options={[...(f.required ? [] : [{ value: "", label: "—" }]), ...choiceList(f)]} onChange={(v) => onChange(f.key, v)} />;
         }
+        if (f.field_type === "user" || f.field_type === "org") {
+          return <PickField key={f.key} kind={f.field_type} label={f.label} required={f.required} value={values[f.key] ?? ""} disabled={dis} error={err}
+            onChange={(v) => onChange(f.key, v)} />;
+        }
         return <TextField key={f.key} label={f.label} required={f.required} value={values[f.key] ?? ""} disabled={dis} error={err}
           type={f.field_type === "number" ? "text" : f.field_type === "date" ? "date" : "text"}
           inputMode={f.field_type === "number" ? "decimal" : undefined}
           onChange={(e) => onChange(f.key, e.target.value)} />;
       })}
+    </div>
+  );
+}
+
+/// A Person or Agency field: pick from FileHub's people (stored as e-mail) or agencies (stored as code).
+function PickField({ kind, label, required, value, disabled, error, onChange }: {
+  kind: "user" | "org"; label: string; required?: boolean; value: string; disabled?: boolean; error?: string; onChange: (v: string) => void;
+}) {
+  const [q, setQ] = React.useState("");
+  const [open, setOpen] = React.useState(false);
+  const [found, setFound] = React.useState<Principal[]>([]);
+  const [shown, setShown] = React.useState("");
+  const want = kind === "user" ? "user" : "agency";
+  React.useEffect(() => {
+    if (!value) { setShown(""); return; }
+    api<Principal[]>(`/principals?q=${encodeURIComponent(value)}`)
+      .then((r) => { const m = r.find((p) => p.kind === want && (p.detail ?? "").toLowerCase() === value.toLowerCase()); setShown(m ? `${m.label} (${m.detail})` : value); })
+      .catch(() => setShown(value));
+  }, [value, want]);
+  React.useEffect(() => {
+    if (!open || !q.trim()) { setFound([]); return; }
+    const t = setTimeout(() => api<Principal[]>(`/principals?q=${encodeURIComponent(q.trim())}`)
+      .then((r) => setFound(r.filter((p) => p.kind === want && p.detail))).catch(() => setFound([])), 200);
+    return () => clearTimeout(t);
+  }, [q, open, want]);
+  return (
+    <div style={{ position: "relative" }}>
+      <TextField label={label} required={required} disabled={disabled} error={error} autoComplete="off"
+        placeholder={kind === "user" ? "Name or e-mail" : "Agency name or code"}
+        value={open ? q : shown} onFocus={() => { setOpen(true); setQ(""); }} onBlur={() => setTimeout(() => setOpen(false), 150)}
+        onChange={(e) => { setQ(e.target.value); if (!e.target.value) onChange(""); }} />
+      {open && found.length > 0 && (
+        <div className="cx-dd-menu" role="listbox">
+          {found.map((p) => (
+            <button key={p.principal} type="button" className="cx-dd-opt" onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { onChange(p.detail ?? ""); setOpen(false); setQ(""); }}>{p.label}<small>{p.detail}</small></button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

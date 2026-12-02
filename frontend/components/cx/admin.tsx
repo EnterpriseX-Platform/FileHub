@@ -97,7 +97,7 @@ export function BasketSettings({ id, embedded }: { id: string; embedded?: boolea
               <Dropdown multi placeholder="Off" values={s.folder_rule ?? []} disabled={s.fields.length === 0}
                 options={s.fields.filter((f) => f.key).map((f) => ({ value: f.key, label: f.label || f.key }))}
                 renderValue={(s.folder_rule ?? []).length ? (s.folder_rule ?? []).map((k) => s.fields.find((f) => f.key === k)?.label || k).join(" / ") : undefined}
-                onChangeMulti={(v) => upd((x) => ({ ...x, folder_rule: v.slice(0, 5) }))} />} />
+                onChangeMulti={(v) => { if (v.length > 5) { toast({ text: "A folder rule can have at most 5 levels.", error: true }); return; } upd((x) => ({ ...x, folder_rule: v })); }} />} />
           </div>
         )}
         {s && sec === "categories" && (

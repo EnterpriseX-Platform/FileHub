@@ -539,6 +539,18 @@ pub async fn put_basket(State(s): State<Arc<AppState>>, admin: AdminUser, Path(s
         if !codes.insert(c.to_uppercase()) { return Err(bad(format!("System code {c} is listed twice."))); }
     }
     if b.enabled && b.sources.is_empty() { return Err(bad("Add at least one source system before turning the layout on.".into())); }
+    // One system code files into one basket: a code another basket's layout (on) already uses is refused,
+    // so a source system's files never have two possible homes.
+    if b.enabled {
+        let taken: Option<(String, String)> = sqlx::query_as(
+            "SELECT s.code, y.name FROM layout_sources s JOIN layout_settings l ON l.system_id = s.system_id AND l.enabled
+               JOIN systems y ON y.id = s.system_id AND y.deleted_at IS NULL
+              WHERE s.system_id <> $1 AND upper(s.code) = ANY($2) ORDER BY s.code LIMIT 1",
+        ).bind(&sys).bind(codes.iter().cloned().collect::<Vec<String>>()).fetch_optional(&s.db).await?;
+        if let Some((c, basket)) = taken {
+            return Err(bad(format!("System code {c} already files into basket {basket}. A system code can file into one basket only — use another code, or remove it there first.")));
+        }
+    }
     let mut tx = s.db.begin().await?;
     sqlx::query(
         "INSERT INTO layout_settings (system_id, enabled, current_year, fy_start_month, year_offset, main_name, support_name) VALUES ($1,$2,$3,$4,$5,$6,$7)

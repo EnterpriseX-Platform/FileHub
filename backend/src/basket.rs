@@ -379,6 +379,17 @@ pub async fn validate_fields(db: &PgPool, sys: &str, values: &Value, enforce_req
             "number" => v.is_number() || v.as_str().map(|x| x.trim().parse::<f64>().is_ok()).unwrap_or(false),
             "date" => v.as_str().map(|x| chrono::NaiveDate::parse_from_str(x.get(..10).unwrap_or(x), "%Y-%m-%d").is_ok()).unwrap_or(false),
             "choice" => d.choices.as_array().map(|c| c.iter().any(|o| o == v || o.get("value") == Some(v))).unwrap_or(false),
+            // A person: the e-mail of an active FileHub user. An agency: the code of an agency in Admin › Agencies.
+            "user" => match v.as_str().map(str::trim) {
+                Some(e) if !e.is_empty() => sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM users WHERE lower(email) = lower($1) AND status = 'active')")
+                    .bind(e).fetch_one(db).await?,
+                _ => false,
+            },
+            "org" => match v.as_str().map(str::trim).map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string())) {
+                Some(c) if !c.is_empty() => sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM orgs WHERE code = $1)")
+                    .bind(c).fetch_one(db).await?,
+                _ => false,
+            },
             _ => v.is_string() || v.is_number(),
         };
         if !ok { return Err(bad(format!("{} has a value this basket does not accept.", d.label))); }
