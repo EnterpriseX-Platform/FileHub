@@ -231,6 +231,17 @@ pub async fn place_in(db: &PgPool, h: &Hint, uploader: Option<&User>, prefer: Op
     Ok(None)
 }
 
+/// The basket `place_in` would file into, without creating anything.
+pub async fn target_basket(db: &PgPool, h: &Hint, prefer: Option<&str>) -> ApiResult<Option<String>> {
+    if h.is_empty() { return Ok(None); }
+    let mut all = all_settings(db).await;
+    if let Some(p) = prefer { all.sort_by_key(|st| st.system_id != p); }
+    for st in all {
+        if source_for(db, &st.system_id, h).await?.is_some() { return Ok(Some(st.system_id)); }
+    }
+    Ok(None)
+}
+
 async fn place_with(db: &PgPool, h: &Hint, uploader: Option<&User>, st: Settings, src: Source) -> ApiResult<Option<Placement>> {
     let year = h.fiscal_year.filter(|y| (2000..=3000).contains(y)).unwrap_or_else(|| current_year(&st));
 

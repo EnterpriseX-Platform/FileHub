@@ -135,7 +135,8 @@ function ConnectorModal({ c, onClose, onSaved }: { c: Connector | null; onClose:
     const json = {
       name: name.trim(), system_id: sys, role, read_only: readOnly, trust_callers: trust,
       path_prefixes: prefixes.split(/[,\s]+/).map((p) => p.replace(/^\/+|\/+$/g, "").trim()).filter(Boolean),
-      ...(token.trim() ? { token: token.trim() } : {}),
+      // A token just generated here is already saved; only a token typed in this box replaces it.
+      ...(token.trim() && !made ? { token: token.trim() } : {}),
     };
     try {
       await api(c ? `/admin/connectors/${c.id}` : "/admin/connectors", { method: c ? "PATCH" : "POST", json });
@@ -145,7 +146,7 @@ function ConnectorModal({ c, onClose, onSaved }: { c: Connector | null; onClose:
   };
   const newToken = async () => {
     if (!c) return;
-    try { const r = await api<{ token: string }>(`/admin/connectors/${c.id}/token`, { method: "POST" }); setMade(r.token); }
+    try { const r = await api<{ token: string }>(`/admin/connectors/${c.id}/token`, { method: "POST" }); setMade(r.token); setToken(""); }
     catch (e) { setErr((e as Error).message); }
   };
 
@@ -160,7 +161,8 @@ function ConnectorModal({ c, onClose, onSaved }: { c: Connector | null; onClose:
           options={nav.baskets.map((b) => ({ value: b.id, label: b.name, hint: b.bucket }))} onChange={setSys} />
         <TextField label="Path prefixes" placeholder="hr-portal, e-sign" value={prefixes} onChange={(e) => setPrefixes(e.target.value)} />
         <Dropdown label="Acts as" value={role} options={ROLE_OPTS} onChange={setRole} />
-        <TextField label={c?.token_hint ? `Token (now …${c.token_hint})` : "Token"} type="password" autoComplete="off"
+        <TextField label={c?.token_hint ? `Token (now …${c.token_hint})` : "Token"} type="password" autoComplete="new-password"
+          name="connector-fixed-token" data-lpignore="true" data-1p-ignore="true" disabled={!!made}
           value={token} onChange={(e) => setToken(e.target.value)} />
       </div>
       <div style={{ marginTop: 12, display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>

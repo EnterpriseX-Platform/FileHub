@@ -388,6 +388,17 @@ async fn upload(
     // file goes into the fiscal-year layout — also when the caller names its own
     // folder: that folder id is kept on the file (tag legacy-folder:<id>) so
     // getFiles?parentFolderId=<id> still lists it.
+    // Check the basket's fields first, so a refused file leaves no layout folders behind.
+    let early_sys = match crate::layout::target_basket(&s.db, &hint, wanted.as_deref()).await? {
+        Some(t) => Some(t),
+        None => wanted.clone(),
+    };
+    if let Some(sys) = early_sys.as_deref() {
+        let fv = legacy_fields(&s.db, Some(sys), up.fields.as_deref(), &up.extra).await
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).map_err(|_| ApiError::BadRequest("fields must be a JSON object".into())));
+        let checked = match fv { Ok(v) => crate::basket::validate_fields(&s.db, sys, &v, true).await.map(|_| ()), Err(e) => Err(e) };
+        if let Err(e) = checked { if let Some(st) = up.staged.take() { s.storage.discard(st).await; } return Err(e); }
+    }
     let placed = match crate::layout::place_in(&s.db, &hint, Some(&user), wanted.as_deref()).await {
         Ok(p) => p,
         Err(e) => { if let Some(st) = up.staged.take() { s.storage.discard(st).await; } return Err(e); }
