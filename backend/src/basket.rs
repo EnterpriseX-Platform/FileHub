@@ -198,6 +198,10 @@ pub struct Settings {
     /// Off: statuses are hidden and can't be changed in this basket.
     #[serde(default = "yes")]
     pub use_statuses: bool,
+    /// Folder rule: field keys, in order; each one present on an upload makes a
+    /// sub-folder named after its value (under the folder the file goes to).
+    #[serde(default)]
+    pub folder_rule: Vec<String>,
 }
 
 pub async fn load_settings(db: &PgPool, sys: &str) -> Result<Settings, ApiError> {
@@ -213,6 +217,8 @@ pub async fn load_settings(db: &PgPool, sys: &str) -> Result<Settings, ApiError>
         policy: load_policy(db, "basket", sys).await?,
         use_statuses: sqlx::query_scalar("SELECT use_statuses FROM systems WHERE id = $1")
             .bind(sys).fetch_optional(db).await?.unwrap_or(true),
+        folder_rule: sqlx::query_scalar("SELECT folder_rule FROM systems WHERE id = $1")
+            .bind(sys).fetch_optional(db).await?.unwrap_or_default(),
     })
 }
 
@@ -264,6 +270,10 @@ pub async fn put_settings(
         }
         if !keys.insert(f.key.clone()) { return Err(bad(format!("Field key {} is used twice.", f.key))); }
     }
+    for k in &b.folder_rule {
+        if !keys.contains(k) { return Err(bad(format!("Folder rule uses {k}, which is not a field of this basket."))); }
+    }
+    if b.folder_rule.len() > 5 { return Err(bad("A folder rule can have at most 5 levels.")); }
     if b.statuses.is_empty() { return Err(bad("A basket needs at least one status.")); }
     if b.statuses.iter().filter(|x| x.is_initial).count() != 1 { return Err(bad("Mark exactly one status as the initial status.")); }
     let mut codes = std::collections::HashSet::new();
@@ -298,7 +308,7 @@ pub async fn put_settings(
 
     // ---- write --------------------------------------------------------------
     let mut tx = s.db.begin().await?;
-    sqlx::query("UPDATE systems SET use_statuses = $2 WHERE id = $1").bind(&sys).bind(b.use_statuses).execute(&mut *tx).await?;
+    sqlx::query("UPDATE systems SET use_statuses = $2, folder_rule = $3 WHERE id = $1").bind(&sys).bind(b.use_statuses).bind(&b.folder_rule).execute(&mut *tx).await?;
     for t in ["basket_categories", "basket_fields", "basket_statuses", "basket_status_transitions"] {
         sqlx::query(&format!("DELETE FROM {t} WHERE system_id = $1")).bind(&sys).execute(&mut *tx).await?;
     }
@@ -374,6 +384,30 @@ pub async fn validate_fields(db: &PgPool, sys: &str, values: &Value, enforce_req
         if !ok { return Err(bad(format!("{} has a value this basket does not accept.", d.label))); }
     }
     Ok(Value::Object(obj))
+}
+
+/// The folder an upload goes to under the basket's folder rule: one sub-folder
+/// per rule key that has a value, under `base` (the folder the upload targets,
+/// or the basket root), created on first use. `None` = no rule or no values.
+pub async fn rule_folder(db: &PgPool, sys: &str, base: Option<&str>, values: &Value) -> Result<Option<String>, ApiError> {
+    let rule: Vec<String> = sqlx::query_scalar("SELECT folder_rule FROM systems WHERE id = $1").bind(sys).fetch_optional(db).await?.unwrap_or_default();
+    if rule.is_empty() { return Ok(None); }
+    let mut parent = base.filter(|b| !b.is_empty()).map(str::to_string);
+    let mut key = format!("r:{}", parent.as_deref().unwrap_or("root"));
+    let mut made = false;
+    for k in &rule {
+        let v = match values.get(k) {
+            Some(Value::String(x)) => x.trim().to_string(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
+        if v.is_empty() { continue; }
+        key = format!("{key}/{k}={v}");
+        let id = crate::layout::ensure_folder(db, sys, &key, parent.as_deref(), &v).await?;
+        parent = Some(id);
+        made = true;
+    }
+    Ok(if made { parent } else { None })
 }
 
 pub async fn check_category(db: &PgPool, sys: &str, code: Option<&str>) -> Result<(), ApiError> {

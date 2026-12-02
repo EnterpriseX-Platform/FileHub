@@ -314,8 +314,30 @@ paths:
         file is filed under `<year>/<ministry>/<organisation>/<main>/<system>`; an
         unknown organisation code files it under "Unassigned organisation" until that
         organisation is registered, then it is moved to its folder automatically.
+
+        Basket fields: send `fields` (a JSON object keyed by the field Keys of the
+        basket's Settings › Fields) and/or one form part per field Key, e.g.
+        `-F docno=69-001`. Part names are compared like the Key (lower case, other
+        characters as `_`). Values are type-checked; a Required field that is missing
+        refuses the upload (400 "<Label> is required."). With a folder rule in
+        Settings › Fields, the file goes into sub-folders named after those values,
+        below the folder it would otherwise go to.
+
+        The fiscal-year layout can be on for any basket (Settings › Folder layout).
+        The basket the connector or `x-filehub-system` names is tried first, then the
+        other baskets whose source systems include `systemCode`.
       responses:
         "200": { description: "Old-service shape: {success, status, message, data:{id, file_name, ...}}" }
+        "400": { description: "A Required basket field is missing, or a field value the basket does not accept" }
+  /FileService/setRefNo:
+    post:
+      tags: [Upload]
+      summary: Fill in the reference number of files attached before the record had one
+      description: |
+        Body `{"fileIds": [...], "refNo": "..."}`. Only an empty reference number is
+        filled; a recorded one is never changed. Needs Edit on each file.
+      responses:
+        "200": { description: "{status: 200, success: true, filled}" }
   /FileService/moveFileToTrash:
     post:
       tags: [Trash]

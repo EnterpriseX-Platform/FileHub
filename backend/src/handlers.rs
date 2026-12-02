@@ -578,6 +578,9 @@ pub(crate) struct UploadFields {
     pub(crate) fields: Option<String>,
     /// Integrations (S3) may leave required fields for people to fill in later.
     pub(crate) skip_required: bool,
+    /// Source systems (legacy /FileService/upload): the basket's Required fields
+    /// apply to them too, whatever the account's role.
+    pub(crate) enforce_required: bool,
     pub(crate) content_type: Option<String>,
     pub(crate) body: Option<bytes::Bytes>,
     /// Streamed upload already written to the staging area (preferred over
@@ -965,8 +968,11 @@ pub(crate) async fn persist_upload_for(
             None => serde_json::Value::Null,
         };
         // Required fields are enforced for people; integrations may fill them later.
-        let enforce = !f.skip_required && user.map(|u| u.role != "admin").unwrap_or(false) && f.fields.is_some();
-        f.fields = Some(crate::basket::validate_fields(&s.db, &system_id, &fv, enforce).await?.to_string());
+        let enforce = f.enforce_required || (!f.skip_required && user.map(|u| u.role != "admin").unwrap_or(false) && f.fields.is_some());
+        let fv = crate::basket::validate_fields(&s.db, &system_id, &fv, enforce).await?;
+        // The basket's folder rule: sub-folders from field values, under the folder the file is going to.
+        if let Some(fid) = crate::basket::rule_folder(&s.db, &system_id, f.folder_id.as_deref(), &fv).await? { f.folder_id = Some(fid); }
+        f.fields = Some(fv.to_string());
         if let Some(st) = f.status.as_deref() {
             let ok: Option<(String,)> = sqlx::query_as("SELECT code FROM basket_statuses WHERE system_id = $1 AND code = $2")
                 .bind(&system_id).bind(st).fetch_optional(&s.db).await?;
@@ -1592,7 +1598,9 @@ pub async fn search_files(
             UNION SELECT id FROM files WHERE name ILIKE $2 \
             UNION SELECT id FROM files WHERE tags ILIKE $2 \
             UNION SELECT id FROM files WHERE owner ILIKE $2 \
-            UNION SELECT id FROM files WHERE metadata ILIKE $2 \
+            UNION SELECT f.id FROM files f CROSS JOIN LATERAL jsonb_each_text(CASE WHEN f.metadata ~ '^\\s*[{{]' THEN f.metadata::jsonb ELSE '{{}}'::jsonb END) kv \
+                    WHERE f.metadata ILIKE $2 AND kv.value ILIKE $2 \
+                      AND NOT EXISTS (SELECT 1 FROM basket_fields bf WHERE bf.system_id = f.system_id AND bf.key = kv.key AND NOT bf.searchable) \
             UNION SELECT f.id FROM files f JOIN users u ON u.id = f.created_by WHERE u.email ILIKE $2 OR u.display_name ILIKE $2 \
             UNION SELECT file_id FROM file_content WHERE content_tsv @@ plainto_tsquery('simple', $1) \
             {content_like}\

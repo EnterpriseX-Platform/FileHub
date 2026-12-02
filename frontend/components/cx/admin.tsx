@@ -92,7 +92,12 @@ export function BasketSettings({ id, embedded }: { id: string; embedded?: boolea
           <div className="cx-card">
             <div className="cx-card-h"><span><b>Fields</b></span>
               <Btn kind="tertiary" md icon={<I.add />} onClick={() => upd((x) => ({ ...x, fields: [...x.fields, { key: `field_${x.fields.length + 1}`, label: "", field_type: "text", required: false, choices: [], searchable: true, show_in_list: false }] }))}>Add field</Btn></div>
-            <Fields list={s.fields} onChange={(f) => upd((x) => ({ ...x, fields: f }))} />
+            <Fields list={s.fields} onChange={(f) => upd((x) => ({ ...x, fields: f, folder_rule: (x.folder_rule ?? []).filter((k) => f.some((d) => d.key === k)) }))} />
+            <Opt title="Folder rule" side={
+              <Dropdown multi placeholder="Off" values={s.folder_rule ?? []} disabled={s.fields.length === 0}
+                options={s.fields.filter((f) => f.key).map((f) => ({ value: f.key, label: f.label || f.key }))}
+                renderValue={(s.folder_rule ?? []).length ? (s.folder_rule ?? []).map((k) => s.fields.find((f) => f.key === k)?.label || k).join(" / ") : undefined}
+                onChangeMulti={(v) => upd((x) => ({ ...x, folder_rule: v.slice(0, 5) }))} />} />
           </div>
         )}
         {s && sec === "categories" && (
@@ -199,28 +204,156 @@ function Flow({ list, transitions }: { list: StatusDef[]; transitions: Transitio
   );
 }
 
-/// Fiscal-year folder layout (workspace-wide, one basket). Shown here when this basket has it.
+/// Fiscal-year folder layout of this basket: on/off, year numbering, the source
+/// systems that file into it and each year's stages (admins edit; others see the tree).
+type LSource = { code: string; folder_name: string; group: string; keep_versions: boolean; path_prefixes: string[] };
+type LStage = { fiscal_year: number; source: string; code: string; name: string; active?: boolean };
+type LData = {
+  enabled: boolean; configured?: boolean; current_year?: number;
+  settings?: { system_id: string; current_year: number | null; fy_start_month: number; year_offset: number; main_name: string; support_name: string };
+  sources: LSource[]; stages: LStage[]; also_in?: { code: string; basket: string }[];
+};
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].map((m, i) => ({ value: String(i + 1), label: m }));
+
 function FiscalLayout({ basketId, isAdmin }: { basketId: string; isAdmin: boolean }) {
   const toast = useToast();
-  type L = { enabled: boolean; current_year?: number; settings?: { system_id: string; main_name: string; support_name: string }; sources?: { code: string; folder_name: string; group: string }[] };
-  const [l, setL] = React.useState<L | null>(null);
-  React.useEffect(() => { if (isAdmin) api<L>("/admin/layout").then(setL).catch(() => setL({ enabled: false })); else setL({ enabled: false }); }, [isAdmin]);
-  const mine = l?.enabled && l.settings?.system_id === basketId;
+  const [l, setL] = React.useState<LData | null>(null);
+  const [f, setF] = React.useState<LData | null>(null);
+  const [dirty, setDirty] = React.useState(false);
+  const [year, setYear] = React.useState<number | null>(null);
+  const [stages, setStages] = React.useState<LStage[]>([]);
+  const [stDirty, setStDirty] = React.useState(false);
+  const load = React.useCallback(() => {
+    api<LData>(`/baskets/${encodeURIComponent(basketId)}/layout`).then((d) => {
+      const x: LData = { ...d, sources: d.sources ?? [], stages: d.stages ?? [],
+        settings: d.settings ?? { system_id: basketId, current_year: null, fy_start_month: 10, year_offset: 543, main_name: "Main", support_name: "Support" } };
+      setL(x); setF(x); setDirty(false);
+      const y = d.current_year ?? new Date().getFullYear() + 543;
+      setYear((cur) => cur ?? y);
+    }).catch(() => setL({ enabled: false, sources: [], stages: [] }));
+  }, [basketId]);
+  React.useEffect(() => { if (isAdmin) load(); else setL({ enabled: false, sources: [], stages: [] }); }, [isAdmin, load]);
+  React.useEffect(() => { if (l && year != null) { setStages(l.stages.filter((x) => x.fiscal_year === year)); setStDirty(false); } }, [l, year]);
+
+  const set = (p: Partial<LData>) => { setF((x) => (x ? { ...x, ...p } : x)); setDirty(true); };
+  const setS = (p: Partial<NonNullable<LData["settings"]>>) => { setF((x) => (x && x.settings ? { ...x, settings: { ...x.settings, ...p } } : x)); setDirty(true); };
+  const setSrc = (i: number, p: Partial<LSource>) => set({ sources: (f?.sources ?? []).map((x, j) => (j === i ? { ...x, ...p } : x)) });
+  const save = async () => {
+    if (!f || !f.settings) return;
+    try {
+      const d = await api<LData>(`/baskets/${encodeURIComponent(basketId)}/layout`, { method: "PUT", json: {
+        enabled: f.enabled, current_year: f.settings.current_year, fy_start_month: f.settings.fy_start_month, year_offset: f.settings.year_offset,
+        main_name: f.settings.main_name, support_name: f.settings.support_name, sources: f.sources } });
+      setL({ ...d, sources: d.sources ?? [], stages: d.stages ?? [] }); setF({ ...d, sources: d.sources ?? [], stages: d.stages ?? [] }); setDirty(false);
+      toast({ text: "Folder layout saved." });
+    } catch (e) { toast({ text: (e as Error).message, error: true }); }
+  };
+  const saveStages = async () => {
+    if (year == null) return;
+    try {
+      await api(`/baskets/${encodeURIComponent(basketId)}/layout/stages/${year}`, { method: "PUT", json: stages.map((x, i) => ({ source: x.source, code: x.code, name: x.name, sort: i + 1 })) });
+      toast({ text: `Stages for ${year} saved.` }); load();
+    } catch (e) { toast({ text: (e as Error).message, error: true }); }
+  };
+  const prepare = async () => {
+    try { await api(`/baskets/${encodeURIComponent(basketId)}/layout/prepare`, { method: "POST" }); toast({ text: "Year folders are ready." }); }
+    catch (e) { toast({ text: (e as Error).message, error: true }); }
+  };
+
+  if (l == null || f == null) return <div className="cx-card"><div className="cx-card-h"><span><b>Fiscal-year layout</b></span></div><div className="cx-card-b"><span className="cx-skel" style={{ width: "50%" }} /></div></div>;
+  const st = f.settings;
+  const main = f.sources.filter((x) => x.group === "main");
+  const cy = l.current_year;
+  const years = cy ? [cy - 1, cy, cy + 1] : [];
+  const srcOpts = f.sources.filter((x) => x.code).map((x) => ({ value: x.code, label: `${x.code} · ${x.folder_name}` }));
   return (
-    <div className="cx-card">
-      <div className="cx-card-h"><span><b>Fiscal-year layout</b></span>
-        {mine && <Btn kind="tertiary" md onClick={async () => { try { await api("/admin/layout/prepare", { method: "POST" }); toast({ text: "Year folders are ready." }); } catch (e) { toast({ text: (e as Error).message, error: true }); } }}>Create year folders</Btn>}</div>
-      {l == null && <div className="cx-card-b"><span className="cx-skel" style={{ width: "50%" }} /></div>}
-      {l && !mine && <div className="cx-opt"><div className="cx-opt-tx"><span>Off</span></div></div>}
-      {mine && l.settings && (
-        <div className="cx-layout-tree">
-          <b>{l.current_year}</b>{"\n"}
-          {(l.sources ?? []).filter((x) => x.group === "main").length > 0 && <>├─ {l.settings.main_name} / &lt;agency&gt; / &lt;department&gt;{"\n"}</>}
-          {(l.sources ?? []).filter((x) => x.group === "main").map((x) => <React.Fragment key={x.code}>│   ├─ {x.folder_name}{"\n"}</React.Fragment>)}
-          └─ {l.settings.support_name}{"\n"}
+    <>
+      <div className="cx-card">
+        <div className="cx-card-h"><span><b>Fiscal-year layout</b></span>
+          {isAdmin && l.enabled && <Btn kind="tertiary" md onClick={prepare}>Create year folders</Btn>}</div>
+        <Opt title="Use the fiscal-year layout"><Toggle label="Use the fiscal-year layout" on={f.enabled} disabled={!isAdmin} onChange={(v) => set({ enabled: v })} /></Opt>
+        {isAdmin && st && <>
+          <Opt title="Fiscal year starts in" side={<Dropdown value={String(st.fy_start_month)} options={MONTHS} onChange={(v) => { setS({ fy_start_month: parseInt(v, 10) }); setDirty(true); }} />} />
+          <Opt title="Year numbering" side={<Dropdown value={String(st.year_offset)}
+            options={[{ value: "543", label: "Buddhist era (2569)" }, { value: "0", label: "Common era (2026)" }]}
+            onChange={(v) => { setS({ year_offset: parseInt(v, 10) }); setDirty(true); }} />} />
+          <Opt title="Fixed fiscal year" side={<TextField aria-label="Fixed fiscal year" inputMode="numeric" placeholder={cy ? `From the date (${cy})` : "From the date"}
+            value={st.current_year ? String(st.current_year) : ""} onChange={(e) => { const n = parseInt(e.target.value, 10); setS({ current_year: Number.isFinite(n) ? n : null }); setDirty(true); }} />} />
+          <Opt title="Main group folder" side={<TextField aria-label="Main group folder" value={st.main_name} onChange={(e) => { setS({ main_name: e.target.value }); setDirty(true); }} />} />
+          <Opt title="Support group folder" side={<TextField aria-label="Support group folder" value={st.support_name} onChange={(e) => { setS({ support_name: e.target.value }); setDirty(true); }} />} />
+        </>}
+        {(f.also_in ?? []).length > 0 && <Note kind="info">{(f.also_in ?? []).map((x) => `${x.code} is also filed by ${x.basket}`).join(" · ")}</Note>}
+        {st && (f.enabled || main.length > 0) && (
+          <div className="cx-layout-tree">
+            <b>{cy ?? "<year>"}</b>{"\n"}
+            {main.length > 0 && <>├─ &lt;ministry&gt; / &lt;department&gt; / {st.main_name}{"\n"}</>}
+            {main.map((x) => <React.Fragment key={x.code}>│   ├─ {x.folder_name} / &lt;stage&gt;{"\n"}</React.Fragment>)}
+            └─ {st.support_name}{"\n"}
+          </div>
+        )}
+      </div>
+
+      {isAdmin && (
+        <div className="cx-card">
+          <div className="cx-card-h"><span><b>Source systems</b></span>
+            <Btn kind="tertiary" md icon={<I.add />} onClick={() => set({ sources: [...f.sources, { code: "", folder_name: "", group: "main", keep_versions: false, path_prefixes: [] }] })}>Add system</Btn></div>
+          <div className="cx-table-scroll">
+            <table className="cx-table cx-edit-table">
+              <thead><tr><th>System code</th><th>Folder</th><th>Group</th><th>Page paths</th><th>Keep versions</th><th style={{ width: 32 }} /></tr></thead>
+              <tbody>
+                {f.sources.map((x, i) => (
+                  <tr key={i}>
+                    <td><input className="cx-input" aria-label="System code" value={x.code} onChange={(e) => setSrc(i, { code: e.target.value.replace(/[^A-Za-z0-9._-]/g, "") })} /></td>
+                    <td><input className="cx-input" aria-label="Folder" value={x.folder_name} onChange={(e) => setSrc(i, { folder_name: e.target.value })} /></td>
+                    <td><Dropdown value={x.group} options={[{ value: "main", label: "Main (per department)" }, { value: "support", label: "Support (shared)" }]} onChange={(v) => setSrc(i, { group: v })} /></td>
+                    <td><input className="cx-input" aria-label="Page paths" placeholder="/app-a, /app-b" value={x.path_prefixes.join(", ")}
+                      onChange={(e) => setSrc(i, { path_prefixes: e.target.value.split(",").map((p) => p.trim()) })} /></td>
+                    <td className="cx-check"><input type="checkbox" aria-label="Keep versions" checked={x.keep_versions} onChange={(e) => setSrc(i, { keep_versions: e.target.checked })} /></td>
+                    <td><button className="cx-close" aria-label="Remove system" onClick={() => set({ sources: f.sources.filter((_, j) => j !== i) })}><I.close /></button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="cx-savebar">
+            {dirty && <span className="cx-sub">Unsaved changes</span>}
+            <Btn kind="secondary" md disabled={!dirty} onClick={() => { setF(l); setDirty(false); }}>Discard</Btn>
+            <Btn kind="primary" md disabled={!dirty} onClick={save}>Save layout</Btn>
+          </div>
         </div>
       )}
-    </div>
+
+      {isAdmin && l.configured && year != null && (
+        <div className="cx-card">
+          <div className="cx-card-h"><span><b>Stages</b></span>
+            <span style={{ display: "inline-flex", gap: 8 }}>
+              <Dropdown value={String(year)} options={years.map((y) => ({ value: String(y), label: String(y) }))} onChange={(v) => setYear(parseInt(v, 10))} />
+              <Btn kind="tertiary" md icon={<I.add />} disabled={srcOpts.length === 0}
+                onClick={() => { setStages([...stages, { fiscal_year: year, source: srcOpts[0]?.value ?? "", code: "", name: "" }]); setStDirty(true); }}>Add stage</Btn>
+            </span></div>
+          <div className="cx-table-scroll">
+            <table className="cx-table cx-edit-table">
+              <thead><tr><th>System</th><th>Code</th><th>Name</th><th style={{ width: 32 }} /></tr></thead>
+              <tbody>
+                {stages.map((x, i) => (
+                  <tr key={i}>
+                    <td><Dropdown value={x.source} options={srcOpts} onChange={(v) => { setStages(stages.map((y, j) => (j === i ? { ...y, source: v } : y))); setStDirty(true); }} /></td>
+                    <td><input className="cx-input" aria-label="Stage code" value={x.code} onChange={(e) => { setStages(stages.map((y, j) => (j === i ? { ...y, code: e.target.value } : y))); setStDirty(true); }} /></td>
+                    <td><input className="cx-input" aria-label="Stage name" value={x.name} onChange={(e) => { setStages(stages.map((y, j) => (j === i ? { ...y, name: e.target.value } : y))); setStDirty(true); }} /></td>
+                    <td><button className="cx-close" aria-label="Remove stage" onClick={() => { setStages(stages.filter((_, j) => j !== i)); setStDirty(true); }}><I.close /></button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="cx-savebar">
+            {stDirty && <span className="cx-sub">Unsaved changes</span>}
+            <Btn kind="secondary" md disabled={!stDirty} onClick={() => { setStages(l.stages.filter((s2) => s2.fiscal_year === year)); setStDirty(false); }}>Discard</Btn>
+            <Btn kind="primary" md disabled={!stDirty} onClick={saveStages}>Save stages</Btn>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

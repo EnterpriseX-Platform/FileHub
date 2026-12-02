@@ -85,10 +85,25 @@ impl Settings {
     pub fn unassigned_name(&self) -> String { "Unassigned organisation".into() }
 }
 
-/// The basket that has a layout (one per deployment).
+const SETTINGS_COLS: &str = "system_id, current_year, fy_start_month, year_offset, main_name, support_name";
+
+/// The first basket with the layout on (the old single-basket admin routes use it).
 pub async fn settings(db: &PgPool) -> Option<Settings> {
-    sqlx::query_as("SELECT system_id, current_year, fy_start_month, year_offset, main_name, support_name FROM layout_settings WHERE enabled ORDER BY system_id LIMIT 1")
-        .fetch_optional(db).await.ok().flatten()
+    all_settings(db).await.into_iter().next()
+}
+
+/// Every basket with the layout on.
+pub async fn all_settings(db: &PgPool) -> Vec<Settings> {
+    sqlx::query_as(&format!("SELECT {SETTINGS_COLS} FROM layout_settings WHERE enabled ORDER BY system_id"))
+        .fetch_all(db).await.unwrap_or_default()
+}
+
+/// The layout of one basket (on or off).
+async fn settings_of(db: &PgPool, sys: &str) -> ApiResult<Option<(Settings, bool)>> {
+    let row: Option<(bool,)> = sqlx::query_as("SELECT enabled FROM layout_settings WHERE system_id = $1").bind(sys).fetch_optional(db).await?;
+    let Some((on,)) = row else { return Ok(None) };
+    let st: Settings = sqlx::query_as(&format!("SELECT {SETTINGS_COLS} FROM layout_settings WHERE system_id = $1")).bind(sys).fetch_one(db).await?;
+    Ok(Some((st, on)))
 }
 
 /// The fiscal year files are filed under now: the configured one, else from the date.
@@ -161,6 +176,11 @@ async fn ensure(db: &PgPool, sys: &str, key: &str, parent: Option<&str>, name: &
     Ok(sqlx::query_scalar("SELECT folder_id FROM layout_folders WHERE system_id = $1 AND path_key = $2").bind(sys).bind(key).fetch_one(db).await?)
 }
 
+/// A folder made by a basket's folder rule: inherits access, made once per path.
+pub(crate) async fn ensure_folder(db: &PgPool, sys: &str, key: &str, parent: Option<&str>, name: &str) -> ApiResult<String> {
+    ensure(db, sys, key, parent, name, None, FolderOpts { inherit: true, keep_versions: None }).await
+}
+
 async fn grant(db: &PgPool, sys: &str, rtype: &str, rid: &str, org_id: &str, level: i16) -> ApiResult<()> {
     grant_to(db, sys, rtype, rid, &format!("org:{org_id}"), level).await
 }
@@ -195,9 +215,22 @@ async fn stage_name(db: &PgPool, sys: &str, year: i32, source: &str, code: &str,
 /// = the layout doesn't apply (no layout, unknown source, or a main-group file
 /// without a known organisation): the caller keeps its usual behaviour.
 pub async fn place(db: &PgPool, h: &Hint, uploader: Option<&User>) -> ApiResult<Option<Placement>> {
+    place_in(db, h, uploader, None).await
+}
+
+/// As [`place`], trying the layout of `prefer` (the basket the caller targets) first,
+/// then every other basket with the layout on, by the source system sent.
+pub async fn place_in(db: &PgPool, h: &Hint, uploader: Option<&User>, prefer: Option<&str>) -> ApiResult<Option<Placement>> {
     if h.is_empty() && uploader.is_none() { return Ok(None); }
-    let Some(st) = settings(db).await else { return Ok(None) };
-    let Some(src) = source_for(db, &st.system_id, h).await? else { return Ok(None) };
+    let mut all = all_settings(db).await;
+    if let Some(p) = prefer { all.sort_by_key(|st| st.system_id != p); }
+    for st in all {
+        if let Some(src) = source_for(db, &st.system_id, h).await? { return place_with(db, h, uploader, st, src).await; }
+    }
+    Ok(None)
+}
+
+async fn place_with(db: &PgPool, h: &Hint, uploader: Option<&User>, st: Settings, src: Source) -> ApiResult<Option<Placement>> {
     let year = h.fiscal_year.filter(|y| (2000..=3000).contains(y)).unwrap_or_else(|| current_year(&st));
 
     let mut org = match h.org_code.as_deref().filter(|c| !c.trim().is_empty()) {
@@ -279,9 +312,14 @@ pub async fn after_upload(db: &PgPool, p: &Placement, file_id: &str) -> ApiResul
 
 /// Years ahead (current + next) and their support folders.
 pub async fn prepare(db: &PgPool) -> ApiResult<usize> {
-    let Some(st) = settings(db).await else { return Ok(0) };
-    let y = current_year(&st);
-    for year in [y, y + 1] { support_folder(db, &st, year).await?; }
+    let mut n = 0;
+    for st in all_settings(db).await { n += prepare_one(db, &st).await?; }
+    Ok(n)
+}
+
+async fn prepare_one(db: &PgPool, st: &Settings) -> ApiResult<usize> {
+    let y = current_year(st);
+    for year in [y, y + 1] { support_folder(db, st, year).await?; }
     Ok(2)
 }
 
@@ -388,6 +426,10 @@ pub async fn get(State(s): State<Arc<AppState>>, _: AdminUser) -> ApiResult<Json
 /// folders already made are renamed to match.
 pub async fn put_stages(State(s): State<Arc<AppState>>, admin: AdminUser, Path(year): Path<i32>, Json(list): Json<Vec<StageIn>>) -> ApiResult<Json<Value>> {
     let st = settings(&s.db).await.ok_or_else(|| ApiError::BadRequest("No basket has a folder layout.".into()))?;
+    stages_for(&s, &admin, &st, year, list).await
+}
+
+async fn stages_for(s: &Arc<AppState>, admin: &AdminUser, st: &Settings, year: i32, list: Vec<StageIn>) -> ApiResult<Json<Value>> {
     if !(2000..=3000).contains(&year) { return Err(ApiError::BadRequest("Fiscal year out of range.".into())); }
     let mut tx = s.db.begin().await?;
     sqlx::query("UPDATE layout_stages SET active = false WHERE system_id = $1 AND fiscal_year = $2").bind(&st.system_id).bind(year).execute(&mut *tx).await?;
@@ -407,10 +449,136 @@ pub async fn put_stages(State(s): State<Arc<AppState>>, admin: AdminUser, Path(y
     Ok(Json(json!({ "stages": list.len(), "renamed": renamed })))
 }
 
-/// POST /api/layout/prepare — create the year folders now (the worker does it hourly).
+/// POST /api/layout/prepare — create the year folders now (the worker does it every 10 minutes).
 pub async fn post_prepare(State(s): State<Arc<AppState>>, _: AdminUser) -> ApiResult<Json<Value>> {
     let n = prepare(&s.db).await?;
     Ok(Json(json!({ "years": n })))
+}
+
+// ── Per-basket settings (Settings › Folder layout) ──
+
+#[derive(Debug, Deserialize)]
+pub struct SourceIn {
+    pub code: String,
+    pub folder_name: String,
+    #[serde(default = "main_grp")]
+    pub group: String,
+    #[serde(default)]
+    pub keep_versions: bool,
+    #[serde(default)]
+    pub path_prefixes: Vec<String>,
+}
+fn main_grp() -> String { "main".into() }
+
+#[derive(Debug, Deserialize)]
+pub struct LayoutIn {
+    pub enabled: bool,
+    #[serde(default)]
+    pub current_year: Option<i32>,
+    #[serde(default = "oct")]
+    pub fy_start_month: i32,
+    #[serde(default)]
+    pub year_offset: i32,
+    #[serde(default = "main_name")]
+    pub main_name: String,
+    #[serde(default = "support_name")]
+    pub support_name: String,
+    #[serde(default)]
+    pub sources: Vec<SourceIn>,
+}
+fn oct() -> i32 { 10 }
+fn main_name() -> String { "Main".into() }
+fn support_name() -> String { "Support".into() }
+
+async fn basket_json(db: &PgPool, sys: &str) -> ApiResult<Value> {
+    let Some((st, on)) = settings_of(db, sys).await? else {
+        return Ok(json!({ "enabled": false, "configured": false, "sources": [], "stages": [] }));
+    };
+    let sources: Vec<(String, String, String, bool, Vec<String>)> = sqlx::query_as(
+        "SELECT code, folder_name, grp, keep_versions, path_prefixes FROM layout_sources WHERE system_id = $1 ORDER BY grp, code",
+    ).bind(sys).fetch_all(db).await?;
+    let stages: Vec<(i32, String, String, String, bool)> = sqlx::query_as(
+        "SELECT fiscal_year, source_code, code, name, active FROM layout_stages WHERE system_id = $1 AND active ORDER BY fiscal_year, source_code, sort, code",
+    ).bind(sys).fetch_all(db).await?;
+    // Another basket already files the same source system: the caller's basket wins for its own connectors only.
+    let shared: Vec<(String, String)> = sqlx::query_as(
+        "SELECT s.code, y.name FROM layout_sources s JOIN layout_settings l ON l.system_id = s.system_id AND l.enabled JOIN systems y ON y.id = s.system_id
+          WHERE s.system_id <> $1 AND upper(s.code) IN (SELECT upper(code) FROM layout_sources WHERE system_id = $1)",
+    ).bind(sys).fetch_all(db).await?;
+    Ok(json!({
+        "enabled": on, "configured": true, "current_year": current_year(&st), "settings": st,
+        "sources": sources.into_iter().map(|r| json!({"code": r.0, "folder_name": r.1, "group": r.2, "keep_versions": r.3, "path_prefixes": r.4})).collect::<Vec<_>>(),
+        "stages": stages.into_iter().map(|r| json!({"fiscal_year": r.0, "source": r.1, "code": r.2, "name": r.3, "active": r.4})).collect::<Vec<_>>(),
+        "also_in": shared.into_iter().map(|r| json!({"code": r.0, "basket": r.1})).collect::<Vec<_>>(),
+    }))
+}
+
+/// GET /api/baskets/:id/layout
+pub async fn get_basket(State(s): State<Arc<AppState>>, _: AdminUser, Path(sys): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(basket_json(&s.db, &sys).await?))
+}
+
+/// PUT /api/baskets/:id/layout — on/off, year numbering, group names and the
+/// source systems (replaces the list; a source still holding stages keeps them).
+pub async fn put_basket(State(s): State<Arc<AppState>>, admin: AdminUser, Path(sys): Path<String>, Json(b): Json<LayoutIn>) -> ApiResult<Json<Value>> {
+    let bad = |m: String| ApiError::BadRequest(m);
+    let exists: Option<(String,)> = sqlx::query_as("SELECT id FROM systems WHERE id = $1 AND deleted_at IS NULL").bind(&sys).fetch_optional(&s.db).await?;
+    if exists.is_none() { return Err(ApiError::NotFound); }
+    if !(1..=12).contains(&b.fy_start_month) { return Err(bad("The fiscal year's first month must be 1-12.".into())); }
+    if !(-1000..=1000).contains(&b.year_offset) { return Err(bad("Year offset must be between -1000 and 1000 (543 = Buddhist era).".into())); }
+    if let Some(y) = b.current_year { if !(2000..=3000).contains(&y) { return Err(bad("Fixed fiscal year must be between 2000 and 3000.".into())); } }
+    if b.main_name.trim().is_empty() || b.support_name.trim().is_empty() { return Err(bad("Main and support folder names are required.".into())); }
+    let mut codes = std::collections::HashSet::new();
+    for (i, x) in b.sources.iter().enumerate() {
+        let c = x.code.trim();
+        if c.is_empty() || c.len() > 40 || !c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.') {
+            return Err(bad(format!("Row {}: system code may use letters, digits, . - and _ (up to 40).", i + 1)));
+        }
+        if x.folder_name.trim().is_empty() { return Err(bad(format!("Row {}: folder name is required.", i + 1))); }
+        if x.group != "main" && x.group != "support" { return Err(bad(format!("Row {}: group must be main or support.", i + 1))); }
+        if !codes.insert(c.to_uppercase()) { return Err(bad(format!("System code {c} is listed twice."))); }
+    }
+    if b.enabled && b.sources.is_empty() { return Err(bad("Add at least one source system before turning the layout on.".into())); }
+    let mut tx = s.db.begin().await?;
+    sqlx::query(
+        "INSERT INTO layout_settings (system_id, enabled, current_year, fy_start_month, year_offset, main_name, support_name) VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (system_id) DO UPDATE SET enabled = EXCLUDED.enabled, current_year = EXCLUDED.current_year, fy_start_month = EXCLUDED.fy_start_month,
+             year_offset = EXCLUDED.year_offset, main_name = EXCLUDED.main_name, support_name = EXCLUDED.support_name",
+    ).bind(&sys).bind(b.enabled).bind(b.current_year).bind(b.fy_start_month).bind(b.year_offset)
+     .bind(b.main_name.trim()).bind(b.support_name.trim()).execute(&mut *tx).await?;
+    let keep: Vec<String> = b.sources.iter().map(|x| x.code.trim().to_string()).collect();
+    sqlx::query("DELETE FROM layout_sources WHERE system_id = $1 AND NOT (code = ANY($2))").bind(&sys).bind(&keep).execute(&mut *tx).await?;
+    for x in &b.sources {
+        let prefixes: Vec<String> = x.path_prefixes.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+        sqlx::query(
+            "INSERT INTO layout_sources (id, system_id, code, folder_name, grp, keep_versions, path_prefixes) VALUES ($1,$2,$3,$4,$5,$6,$7)
+             ON CONFLICT (system_id, code) DO UPDATE SET folder_name = EXCLUDED.folder_name, grp = EXCLUDED.grp, keep_versions = EXCLUDED.keep_versions, path_prefixes = EXCLUDED.path_prefixes",
+        ).bind(crate::new_id()).bind(&sys).bind(x.code.trim()).bind(x.folder_name.trim()).bind(&x.group).bind(x.keep_versions).bind(&prefixes)
+         .execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    // Source folders already made follow a new folder name.
+    sqlx::query(
+        r#"UPDATE folders f SET name = left(replace(replace(s.folder_name, '/', U&'\FF0F'), '\', U&'\FF3C'), 200)
+             FROM layout_folders l JOIN layout_sources s ON s.system_id = l.system_id AND l.path_key LIKE '%/s:' || s.code
+            WHERE l.system_id = $1 AND f.id = l.folder_id AND f.deleted_at IS NULL AND f.name <> left(replace(replace(s.folder_name, '/', U&'\FF0F'), '\', U&'\FF3C'), 200)"#,
+    ).bind(&sys).execute(&s.db).await?;
+    if b.enabled { if let Some((st, _)) = settings_of(&s.db, &sys).await? { prepare_one(&s.db, &st).await?; } }
+    crate::basket::log_activity(&s.db, &admin.0, &format!("folder layout {}", if b.enabled { "saved (on)" } else { "saved (off)" }), &sys, "basket", None, &sys).await;
+    Ok(Json(basket_json(&s.db, &sys).await?))
+}
+
+/// PUT /api/baskets/:id/layout/stages/:year
+pub async fn put_basket_stages(State(s): State<Arc<AppState>>, admin: AdminUser, Path((sys, year)): Path<(String, i32)>, Json(list): Json<Vec<StageIn>>) -> ApiResult<Json<Value>> {
+    let st = settings_of(&s.db, &sys).await?.map(|x| x.0).ok_or_else(|| ApiError::BadRequest("Save the folder layout of this basket first.".into()))?;
+    stages_for(&s, &admin, &st, year, list).await
+}
+
+/// POST /api/baskets/:id/layout/prepare
+pub async fn post_basket_prepare(State(s): State<Arc<AppState>>, _: AdminUser, Path(sys): Path<String>) -> ApiResult<Json<Value>> {
+    let Some((st, on)) = settings_of(&s.db, &sys).await? else { return Err(ApiError::BadRequest("This basket has no folder layout.".into())) };
+    if !on { return Err(ApiError::BadRequest("The folder layout of this basket is off.".into())); }
+    Ok(Json(json!({ "years": prepare_one(&s.db, &st).await? })))
 }
 
 #[cfg(test)]

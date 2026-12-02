@@ -243,6 +243,9 @@ fn legacy_file(f: &File) -> Value {
 
 #[derive(Default)]
 struct LegacyUpload {
+    /// Basket field values: a JSON object (`fields`), and/or one form part per field Key.
+    fields: Option<String>,
+    extra: Vec<(String, String)>,
     name: Option<String>,
     staged: Option<crate::storage::Staged>,
     content_type: Option<String>,
@@ -299,10 +302,32 @@ async fn read_legacy_upload(s: &AppState, mp: &mut Multipart) -> ApiResult<Legac
             "userId" | "username" | "uploadedBy" | "sourceUser" => out.source_user.insert(val),
             "refNo" | "referenceNo" | "documentNo" | "requestNo" => out.ref_no.insert(val),
             "screenCode" | "sourceScreen" | "pageCode" => out.screen.insert(val),
-            _ => continue,
+            "fields" | "metadata" => out.fields.insert(val),
+            _ => { out.extra.push((key, val)); continue }
         };
     }
     Ok(out)
+}
+
+/// Field values a source system sent: the `fields` JSON object, plus any form
+/// part whose name matches one of the basket's field Keys (compared like the
+/// Settings screen stores them: lower case, other characters as `_`).
+async fn legacy_fields(db: &sqlx::PgPool, sys: Option<&str>, json: Option<&str>, extra: &[(String, String)]) -> ApiResult<String> {
+    let mut obj = match json.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Object(m)) => m,
+            _ => return Err(ApiError::BadRequest("fields must be a JSON object".into())),
+        },
+        None => serde_json::Map::new(),
+    };
+    if let Some(sys) = sys {
+        let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM basket_fields WHERE system_id = $1").bind(sys).fetch_all(db).await?;
+        for (k, v) in extra {
+            let norm: String = k.trim().to_lowercase().chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' { c } else { '_' }).collect();
+            if keys.contains(&norm) && !obj.contains_key(&norm) { obj.insert(norm, Value::String(v.trim().to_string())); }
+        }
+    }
+    Ok(Value::Object(obj).to_string())
 }
 
 /// `/FileService/upload`: chunked uploads from FileHub's own pages (they carry
@@ -363,7 +388,7 @@ async fn upload(
     // file goes into the fiscal-year layout — also when the caller names its own
     // folder: that folder id is kept on the file (tag legacy-folder:<id>) so
     // getFiles?parentFolderId=<id> still lists it.
-    let placed = match crate::layout::place(&s.db, &hint, Some(&user)).await {
+    let placed = match crate::layout::place_in(&s.db, &hint, Some(&user), wanted.as_deref()).await {
         Ok(p) => p,
         Err(e) => { if let Some(st) = up.staged.take() { s.storage.discard(st).await; } return Err(e); }
     };
@@ -406,6 +431,7 @@ async fn upload(
         extra.extend(p.tags.iter().cloned());
     }
 
+    let system_id_for_fields = system_id.clone();
     let fields = UploadFields {
         name: Some(name),
         body: None,
@@ -419,8 +445,9 @@ async fn upload(
         owner: None,
         tags: None,
         category_code: None,
-        fields: None,
-        skip_required: true,
+        fields: Some(legacy_fields(&s.db, system_id_for_fields.as_deref(), up.fields.as_deref(), &up.extra).await?),
+        skip_required: false,
+        enforce_required: true,
         encrypt_file: false,
         // Systems sending through /FileService follow the basket policy only.
         person_upload: false,
