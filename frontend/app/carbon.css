@@ -311,7 +311,9 @@ html.dark {
 .cx-dropping { outline: 2px solid var(--cx-interactive); outline-offset: -2px; }
 
 /* Tabs (Carbon line tabs) */
-.cx-tabs { display: flex; border-bottom: 1px solid var(--cx-border-subtle); overflow-x: auto; flex: none; }
+.cx-tabs { display: flex; border-bottom: 1px solid var(--cx-border-subtle); overflow-x: auto; overflow-y: hidden; flex: none; scrollbar-width: none; -ms-overflow-style: none; }
+/* Tab bars never show the browser's scroll bars; a bar too narrow for its tabs still scrolls sideways (wheel, touch, keyboard). */
+.cx-tabs::-webkit-scrollbar { display: none; }
 .cx-tab { height: 32px; padding: 0 12px; border: 0; border-bottom: 2px solid var(--cx-border-subtle); background: transparent; cursor: pointer; color: var(--cx-text-secondary); font-size: 12px; white-space: nowrap; margin-bottom: -1px; }
 .cx-tab:hover { color: var(--cx-text-primary); border-bottom-color: var(--cx-border-strong); }
 .cx-tab[aria-selected="true"] { color: var(--cx-text-primary); font-weight: 600; border-bottom-color: var(--cx-interactive); }
@@ -1023,3 +1025,9 @@ html.dark .cx-ftile > span { color: #161616; }
 .cx-kpis b { font-size: 24px; font-weight: 300; color: var(--cx-text-primary); }
 .cx-kpis .cx-warn-t { color: var(--cx-warn, #ff832b); }
 @media (max-width: 671px) { .cx-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Dynamic folders: breadcrumb buttons and clickable group rows */
+.cx-linkbtn { border: 0; background: none; padding: 0; color: var(--cx-link-primary, var(--cx-interactive)); cursor: pointer; font: inherit; }
+.cx-linkbtn:hover { text-decoration: underline; }
+.cx-row-link { cursor: pointer; }
+.cx-row-link:hover td { background: var(--cx-layer-hover, var(--cx-layer-2)); }

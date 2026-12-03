@@ -32,6 +32,9 @@ pub struct System {
     pub mount_path: Option<String>,
     #[sqlx(default)]
     pub mount_scanned_at: Option<DateTime<Utc>>,
+    /// Basket icon (data:image/png|jpeg;base64,…) shown instead of the color square; None = color.
+    #[sqlx(default)]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow)]

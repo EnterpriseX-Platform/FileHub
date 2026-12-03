@@ -529,7 +529,7 @@ export function ShareModal({ rtype, rid, name, publicLinks, onClose }: {
       </div>
       {rtype === "folder" && canManage && <FolderEncrypt id={rid} />}
       {rtype !== "file" && canForward && place && <UploadLinks systemId={place.sys} folderId={place.folder} placeName={name} />}
-      {rtype === "file" && publicLinks !== false && (acl?.my_level === "edit" || canManage) && <PublicLinks fileId={rid} />}
+      {rtype === "file" && publicLinks !== false && (acl?.my_level === "edit" || canManage) && <PublicLinks fileId={rid} manage={canManage} />}
       {err && <Note kind="error">{err}</Note>}
     </Modal>
   );

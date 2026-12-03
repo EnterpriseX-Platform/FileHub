@@ -8,7 +8,7 @@ import { useAuth } from "@/lib/auth-context";
 import { api, bytes, type Basket, type VBasket } from "@/lib/fh";
 import { ThemeSwitch } from "@/lib/theme-context";
 import { useBranding } from "@/lib/branding";
-import { basketColor, I, Mark, ToastHost } from "./ui";
+import { BasketMark, basketColor, I, Mark, ToastHost } from "./ui";
 
 type NavData = {
   baskets: Basket[];
@@ -123,7 +123,7 @@ function Header({ onMenu }: { onMenu: () => void }) {
               <div className="cx-menu" role="menu" style={{ left: 0, top: "100%" }} onMouseLeave={() => setSw(false)}>
                 {nav.baskets.map((b) => (
                   <Link key={b.id} role="menuitem" href={`/b/${b.id}`} onClick={() => setSw(false)}>
-                    <span className="cx-bdot" style={{ background: basketColor(b.tone) }} />{b.name}
+                    <BasketMark b={b} />{b.name}
                   </Link>
                 ))}
                 <Link role="menuitem" href="/baskets" onClick={() => setSw(false)}>All baskets</Link>
@@ -197,7 +197,7 @@ function SideNav() {
           {isAdmin && <Link href="/baskets?new=1" aria-label="New basket" className="cx-nav-twisty" style={{ width: 16, height: 16 }}><I.add size={16} /></Link>}
         </div>
         {pick(nav.baskets, "basket", pathname.startsWith("/b/") ? pathname.slice(3) : "", nav.stars).map((b) => (
-          <NavLink key={b.id} href={`/b/${b.id}`} label={b.name} current={pathname === `/b/${b.id}`} icon={<span className="cx-bdot" style={{ background: basketColor(b.tone) }} />} />
+          <NavLink key={b.id} href={`/b/${b.id}`} label={b.name} current={pathname === `/b/${b.id}`} icon={<BasketMark b={b} />} />
         ))}
         <NavLink href="/baskets" icon={<I.grid />} label="All baskets" count={nav.baskets.length} current={cur("/baskets")} />
 

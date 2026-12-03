@@ -8,7 +8,7 @@ import { useAuth } from "@/lib/auth-context";
 import { api, bytes, type Basket, type VBasket } from "@/lib/fh";
 import { NewBasketModal } from "./admin";
 import { useNav } from "./shell";
-import { basketColor, Btn, Dropdown, Empty, I, Tag, useFilter } from "./ui";
+import { BasketMark, basketColor, Btn, Dropdown, Empty, I, Tag, useFilter } from "./ui";
 
 type Usage = { system_id: string; size_bytes: number; file_count: number };
 type Kind = "" | "baskets" | "virtual" | "vault" | "encrypted" | "mounted";
@@ -112,7 +112,7 @@ export function AllBaskets() {
               return (
                 <Link key={b.id} href={`/b/${b.id}`} className="cx-bcard">
                   <Star k="basket" id={b.id} name={b.name} />
-                  <div className="cx-bcard-t"><span className="cx-bicon" style={{ background: basketColor(b.tone) }}><I.folder size={20} /></span>
+                  <div className="cx-bcard-t"><BasketMark b={b} square size={40}><I.folder size={20} /></BasketMark>
                     <span style={{ minWidth: 0, paddingRight: 32 }}><b>{b.name}</b><small>{b.mount_path ? `mount:${b.mount_path}` : b.bucket}</small></span></div>
                   <div className="cx-bcard-st">
                     <span><b>{u ? u.file_count : "–"}</b>files</span>
@@ -145,7 +145,7 @@ export function AllBaskets() {
                 return (
                   <tr key={b.id} onDoubleClick={() => router.push(`/b/${b.id}`)}>
                     <td><Star k="basket" id={b.id} name={b.name} /></td>
-                    <td className="cx-name"><Link className="cx-fname" href={`/b/${b.id}`}><span className="cx-bdot" style={{ background: basketColor(b.tone) }} />
+                    <td className="cx-name"><Link className="cx-fname" href={`/b/${b.id}`}><BasketMark b={b} />
                       <span><span className="cx-fname-t">{b.name}</span><span className="cx-fname-meta cx-mono">{b.bucket}</span></span></Link></td>
                     <td className="cx-right cx-num">{usage?.get(b.id)?.file_count ?? ""}</td>
                     <td className="cx-right cx-num cx-hide-sm" style={pct >= 90 ? { color: "var(--cx-warn)" } : undefined}>{bytes(used)}</td>

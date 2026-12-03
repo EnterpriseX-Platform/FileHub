@@ -65,7 +65,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
 export type Basket = {
   id: string; name: string; bucket: string; status: string; description: string | null; tone?: string;
   system_type: "shared" | "personal"; owner_user_id: string | null; quota_bytes: number; vault?: boolean;
-  mount_path?: string | null; mount_scanned_at?: string | null;
+  mount_path?: string | null; mount_scanned_at?: string | null; icon?: string | null;
 };
 export type Folder = {
   id: string; system_id: string; parent_id: string | null; name: string; color: string | null;
@@ -86,7 +86,7 @@ export type Transition = { from_code: string; to_code: string; required_level: n
 export type Policy = { encrypt: boolean | null; allowed_ext: string[] | null; max_file_bytes: number | null; public_links: boolean | null; stamp_downloads?: boolean | null;
   encrypt_mode?: string | null; file_encrypt_choice?: boolean | null; file_encrypt_mode?: string | null; content_search?: boolean | null;
   keep_versions?: boolean | null; lock_days?: number | null; lock_mode?: string | null };
-export type Settings = { categories: Category[]; fields: FieldDef[]; statuses: StatusDef[]; transitions: Transition[]; policy: Policy; use_statuses?: boolean; folder_rule?: string[] };
+export type Settings = { categories: Category[]; fields: FieldDef[]; statuses: StatusDef[]; transitions: Transition[]; policy: Policy; use_statuses?: boolean; folder_rule?: string[]; dynamic_folders?: string[] };
 export type TagColor = "gray" | "blue" | "green" | "orange" | "red";
 
 export type AclEntry = {

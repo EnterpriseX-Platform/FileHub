@@ -8,9 +8,10 @@ import { api, bytes, choiceList, fromGbField, toGbField, when, type Basket, type
 import { useAuth } from "@/lib/auth-context";
 import { loadSettings } from "./basket-view";
 import { AdminConnectors } from "./connectors";
+import { DYN_BUILT_IN } from "./dynamic-view";
 import { useNav } from "./shell";
 import { AdminAgencies, AdminApiKeys, AdminLog, AdminPeople, AdminSettings } from "./admin-tabs";
-import { basketColor, BASKET_COLORS, Btn, Dropdown, I, Modal, Note, Tag, TextField, Toggle, useToast } from "./ui";
+import { BasketMark, basketColor, BASKET_COLORS, Btn, Dropdown, I, Modal, Note, Tag, TextField, Toggle, useToast } from "./ui";
 
 const COLORS: { value: TagColor; label: string }[] = [
   { value: "gray", label: "Gray" }, { value: "blue", label: "Blue" }, { value: "green", label: "Green" }, { value: "orange", label: "Orange" }, { value: "red", label: "Red" },
@@ -92,12 +93,18 @@ export function BasketSettings({ id, embedded }: { id: string; embedded?: boolea
           <div className="cx-card">
             <div className="cx-card-h"><span><b>Fields</b></span>
               <Btn kind="tertiary" md icon={<I.add />} onClick={() => upd((x) => ({ ...x, fields: [...x.fields, { key: `field_${x.fields.length + 1}`, label: "", field_type: "text", required: false, choices: [], searchable: true, show_in_list: false }] }))}>Add field</Btn></div>
-            <Fields list={s.fields} onChange={(f) => upd((x) => ({ ...x, fields: f, folder_rule: (x.folder_rule ?? []).filter((k) => f.some((d) => d.key === k)) }))} />
+            <Fields list={s.fields} onChange={(f) => upd((x) => ({ ...x, fields: f, folder_rule: (x.folder_rule ?? []).filter((k) => f.some((d) => d.key === k)),
+              dynamic_folders: (x.dynamic_folders ?? []).filter((k) => k.startsWith("_") || f.some((d) => d.key === k)) }))} />
             <Opt title="Folder rule" side={
               <Dropdown multi placeholder="Off" values={s.folder_rule ?? []} disabled={s.fields.length === 0}
                 options={s.fields.filter((f) => f.key).map((f) => ({ value: f.key, label: f.label || f.key }))}
                 renderValue={(s.folder_rule ?? []).length ? (s.folder_rule ?? []).map((k) => s.fields.find((f) => f.key === k)?.label || k).join(" / ") : undefined}
                 onChangeMulti={(v) => { if (v.length > 5) { toast({ text: "A folder rule can have at most 5 levels.", error: true }); return; } upd((x) => ({ ...x, folder_rule: v })); }} />} />
+            <Opt title="Dynamic folders" side={
+              <Dropdown multi placeholder="Off" values={s.dynamic_folders ?? []}
+                options={[...DYN_BUILT_IN, ...s.fields.filter((f) => f.key).map((f) => ({ value: f.key, label: f.label || f.key }))]}
+                renderValue={(s.dynamic_folders ?? []).length ? (s.dynamic_folders ?? []).map((k) => DYN_BUILT_IN.find((b) => b.value === k)?.label ?? s.fields.find((f) => f.key === k)?.label ?? k).join(" / ") : undefined}
+                onChangeMulti={(v) => { if (v.length > 6) { toast({ text: "Dynamic folders can have at most 6 levels.", error: true }); return; } upd((x) => ({ ...x, dynamic_folders: v })); }} />} />
           </div>
         )}
         {s && sec === "categories" && (
@@ -391,6 +398,7 @@ function General({ basket, isAdmin, onSaved }: { basket: Basket; isAdmin: boolea
             <TextField label="Limit (GB)" inputMode="numeric" placeholder="Workspace limit" value={gb} disabled={!isAdmin} onChange={(e) => setGb(e.target.value.replace(/[^\d.]/g, ""))} />
           </div>
           <div className="cx-field"><span className="cx-label">Color</span><Swatches value={tone} onChange={isAdmin ? setTone : () => {}} /></div>
+          <BasketIcon basket={basket} canEdit={isAdmin} tone={tone} onSaved={onSaved} />
         </div>
         <Opt title="Accepting files"><Toggle label="Accepting files" on={live} disabled={!isAdmin} onChange={setLive} /></Opt>
       </div>
@@ -404,6 +412,56 @@ function General({ basket, isAdmin, onSaved }: { basket: Basket; isAdmin: boolea
       )}
       {del && <DeleteBasketModal basket={basket} onClose={() => setDel(false)} onDeleted={() => { setDel(false); nav.reload(); router.push("/baskets"); }} />}
     </>
+  );
+}
+
+/// Basket icon: PNG or JPG up to 1 MB, scaled down (square, aspect kept) before saving; Remove goes back to the color.
+function BasketIcon({ basket, canEdit, tone, onSaved }: { basket: Basket; canEdit: boolean; tone: string; onSaved: () => void }) {
+  const toast = useToast();
+  const [icon, setIcon] = React.useState<string | null>(basket.icon ?? null);
+  const [over, setOver] = React.useState(false);
+  const input = React.useRef<HTMLInputElement>(null);
+  React.useEffect(() => { setIcon(basket.icon ?? null); }, [basket.icon]);
+  const put = async (v: string | null) => {
+    try { await api(`/baskets/${encodeURIComponent(basket.id)}/icon`, { method: "PUT", json: { icon: v } }); setIcon(v); toast({ text: v ? "Basket icon saved." : "Basket icon removed." }); onSaved(); }
+    catch (e) { toast({ text: (e as Error).message, error: true }); }
+  };
+  const take = (f: File | undefined) => {
+    if (!f) return;
+    if (!/^image\/(png|jpeg)$/.test(f.type)) { toast({ text: "The icon must be a PNG or JPG image.", error: true }); return; }
+    if (f.size > 1024 * 1024) { toast({ text: "The icon must be 1 MB or smaller.", error: true }); return; }
+    const url = URL.createObjectURL(f);
+    const img = new Image();
+    img.onload = () => {
+      const max = 128, k = Math.min(1, max / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
+      const c = document.createElement("canvas"); c.width = max; c.height = max;
+      const g = c.getContext("2d");
+      if (!g) { URL.revokeObjectURL(url); return; }
+      g.drawImage(img, (max - w) / 2, (max - h) / 2, w, h);
+      URL.revokeObjectURL(url);
+      void put(c.toDataURL("image/png"));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); toast({ text: "That file isn't an image FileHub can read.", error: true }); };
+    img.src = url;
+  };
+  return (
+    <div className="cx-field"><span className="cx-label">Icon</span>
+      <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+        <BasketMark b={{ tone, icon }} square size={48}><I.folder size={20} /></BasketMark>
+        {canEdit && (
+          <div className="cx-drop" data-over={over} role="button" tabIndex={0} style={{ flex: 1, padding: "10px 12px" }}
+            onClick={() => input.current?.click()}
+            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.current?.click(); } }}
+            onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+            onDrop={(e) => { e.preventDefault(); setOver(false); take(e.dataTransfer.files[0]); }}>
+            <span>Drag an image here, or <b>choose an image</b> · PNG, JPG up to 1 MB</span>
+            <input ref={input} type="file" accept="image/png,image/jpeg" hidden onChange={(e) => { take(e.target.files?.[0]); e.target.value = ""; }} />
+          </div>
+        )}
+        {canEdit && icon && <Btn kind="danger-ghost" md onClick={() => put(null)}>Remove icon</Btn>}
+      </div>
+    </div>
   );
 }
 
@@ -534,7 +592,7 @@ function AdminBaskets() {
           <tbody>
             {nav.baskets.map((b) => (
               <tr key={b.id}>
-                <td className="cx-name"><Link className="cx-filelink" href={`/b/${b.id}`}><span className="cx-bdot" style={{ background: basketColor(b.tone) }} /><span>{b.name}</span></Link>{b.vault && <> <Tag color="red">Vault</Tag></>}</td>
+                <td className="cx-name"><Link className="cx-filelink" href={`/b/${b.id}`}><BasketMark b={b} /><span>{b.name}</span></Link>{b.vault && <> <Tag color="red">Vault</Tag></>}</td>
                 <td className="cx-num">{b.bucket}</td>
                 <td><Tag color={b.status === "live" ? "green" : "gray"}>{b.status === "live" ? "Accepting files" : "Paused"}</Tag></td>
                 <td className="cx-right cx-num">{b.quota_bytes ? bytes(b.quota_bytes) : "Workspace"}</td>

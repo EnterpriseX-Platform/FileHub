@@ -12,10 +12,11 @@ import {
 import { FilePanel } from "./file-panel";
 import { FolderDetailsModal, MoveModal, NameModal, NewFolderModal, ShareModal, StatusModal, UploadModal } from "./modals";
 import { FolderTree } from "./folder-tree";
+import { DynamicView, DYN_BUILT_IN } from "./dynamic-view";
 import { BasketAccess, BasketActivity } from "./basket-tabs";
 import { BasketSettings } from "./admin";
 import { useNav } from "./shell";
-import {
+import { BasketMark,
   basketColor, Btn, Confirm, Dropdown, Empty, FileTile, I, Note, OverflowMenu, Pager, SkeletonRows, StatusTag, Tag, useToast, usePageSize,
 } from "./ui";
 
@@ -27,7 +28,7 @@ export function loadSettings(basket: string, fresh = false): Promise<Settings | 
 
 type Sel = { kind: "file" | "folder"; id: string };
 type SortKey = "name" | "modified" | "size" | "status" | "owner";
-type PageTab = "files" | "access" | "activity" | "settings";
+type PageTab = "files" | "dynamic" | "access" | "activity" | "settings";
 
 const AV = ["#1192e8", "#198038", "#8a3ffc", "#b28600", "#007d79", "#d02670", "#8a3800"];
 /// Avatar color picked from the name, so one person keeps one color.
@@ -301,7 +302,7 @@ export function BasketView({ basketId }: { basketId: string }) {
       {crumbs}
       <div className="cx-ph">
         <div className="cx-ph-main">
-          {!here && basket && <span className="cx-bicon" style={{ background: basketColor(basket.tone), width: 48, height: 48 }}>{isDrive ? <I.user size={20} /> : <I.folder size={20} />}</span>}
+          {!here && basket && <BasketMark b={basket} square size={48}>{isDrive ? <I.user size={20} /> : <I.folder size={20} />}</BasketMark>}
           <div style={{ minWidth: 0 }}>
             <h1 className="cx-title">{here?.name ?? (basketLabel || " ")}
               {!here && basket && !isDrive && (
@@ -323,7 +324,7 @@ export function BasketView({ basketId }: { basketId: string }) {
 
       {!here && basket && (
         <div className="cx-tabs cx-ptabs" role="tablist">
-          {([["files", "Files"], ["access", "Access"], ["activity", "Activity"], ...(canManage && !isDrive ? [["settings", "Settings"]] : [])] as [PageTab, string][]).map(([id, label]) => (
+          {([["files", "Files"], ...((settings?.dynamic_folders ?? []).length ? [["dynamic", "Dynamic folders"]] : []), ["access", "Access"], ["activity", "Activity"], ...(canManage && !isDrive ? [["settings", "Settings"]] : [])] as [PageTab, string][]).map(([id, label]) => (
             <button key={id} role="tab" className="cx-tab" aria-selected={tab === id} onClick={() => go({ tab: id === "files" ? null : id, file: null })}>
               {label}{id === "files" && files && !q && !status && !cat ? <small>{total}</small> : null}
             </button>
@@ -342,6 +343,8 @@ export function BasketView({ basketId }: { basketId: string }) {
 
       {tab === "access" && basket && <BasketAccess basket={basket} canManage={canManage} onManage={() => doShare("basket", basketId, basket.name)} />}
       {tab === "activity" && basket && <BasketActivity basketId={basketId} />}
+      {tab === "dynamic" && basket && <DynamicView basketId={basketId}
+        levelLabel={(k) => DYN_BUILT_IN.find((b) => b.value === k)?.label ?? settings?.fields.find((f) => f.key === k)?.label ?? k} />}
       {tab === "settings" && basket && <BasketSettings id={basketId} embedded />}
 
       {tab === "files" && (

@@ -323,6 +323,10 @@ paths:
         Settings › Fields, the file goes into sub-folders named after those values,
         below the folder it would otherwise go to.
 
+        Which basket: the connector's basket when the connector is tied to one (then
+        no header is needed); otherwise header `x-filehub-system: <basket id>` (the id
+        from the basket's URL, not its name).
+
         The fiscal-year layout can be on for any basket (Settings › Folder layout).
         The basket the connector or `x-filehub-system` names is tried first, then the
         other baskets whose source systems include `systemCode`.

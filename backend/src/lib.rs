@@ -18,6 +18,7 @@ pub mod handlers;
 pub mod jobs;
 pub mod jwks;
 pub mod layout;
+pub mod dynamic;
 pub mod connectors;
 pub mod legacy;
 pub mod mount;
@@ -345,6 +346,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/views/:id",              axum::routing::delete(handlers::delete_view))
         .route("/api/permissions/:file_id",   get(handlers::list_permissions))
         // Basket platform (phase 1): settings, access, status, move
+        .route("/api/baskets/:id/dynamic",    get(dynamic::browse))
+        .route("/api/baskets/:id/icon",       axum::routing::put(basket::put_icon))
         .route("/api/baskets/:id/settings",   get(basket::get_settings).put(basket::put_settings))
         .route("/api/acl/:rtype/:rid",        get(acl::get_acl).put(acl::put_acl))
         .route("/api/acl/:rtype/:rid/effective", get(acl::effective))

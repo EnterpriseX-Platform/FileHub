@@ -91,6 +91,8 @@ pub struct LinkRow {
     last_access_at: Option<DateTime<Utc>>,
     access: String,
     require_login: bool,
+    /// Made by the caller (Edit may turn off only these).
+    mine: bool,
 }
 
 pub async fn create(State(s): State<Arc<AppState>>, user: AuthUser, Path(file_id): Path<Id>, Json(c): Json<NewLink>) -> ApiResult<Json<Value>> {
@@ -98,7 +100,11 @@ pub async fn create(State(s): State<Arc<AppState>>, user: AuthUser, Path(file_id
     if matches!(ext.as_deref(), Some("false") | Some("0") | Some("off")) { return Err(ApiError::Forbidden); }
     let file: File = sqlx::query_as(&format!("SELECT {FILE_COLS} FROM files WHERE id = $1 AND deleted_at IS NULL"))
         .bind(file_id).fetch_optional(&s.db).await?.ok_or(ApiError::NotFound)?;
-    crate::acl::require_file(&s.db, &user.0, file.id, crate::acl::EDIT).await?;
+    let my = crate::acl::require_file(&s.db, &user.0, file.id, crate::acl::EDIT).await?;
+    // Edit may share with signed-in people only; a link anyone can open without signing in needs Manage.
+    if !c.require_login.unwrap_or(false) && my < crate::acl::MANAGE {
+        return Err(ApiError::BadRequest("With Edit access you can make links that need sign-in only. A link anyone can open needs Manage.".into()));
+    }
     let pol = crate::basket::effective_policy(&s.db, &file.system_id, file.folder_id.as_deref()).await?;
     if pol.public_links == Some(false) || crate::basket::is_vault(&s.db, &file.system_id).await? {
         return Err(bad("Public links are turned off for this basket."));
@@ -128,9 +134,10 @@ pub async fn create(State(s): State<Arc<AppState>>, user: AuthUser, Path(file_id
 pub async fn list(State(s): State<Arc<AppState>>, user: AuthUser, Path(file_id): Path<Id>) -> ApiResult<Json<Vec<LinkRow>>> {
     crate::acl::require_file(&s.db, &user.0, file_id, crate::acl::EDIT).await?;
     Ok(Json(sqlx::query_as(
-        "SELECT id, token, expires_at, created_by, note, created_at, max_downloads, download_count, password_hash IS NOT NULL AS has_password, last_access_at, access, require_login
+        "SELECT id, token, expires_at, created_by, note, created_at, max_downloads, download_count, password_hash IS NOT NULL AS has_password, last_access_at, access, require_login,
+                COALESCE(created_by_id = $2, false) AS mine
            FROM share_links WHERE file_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC",
-    ).bind(file_id).fetch_all(&s.db).await?))
+    ).bind(file_id).bind(&user.0.id).fetch_all(&s.db).await?))
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -164,9 +171,13 @@ pub async fn list_for_basket(State(s): State<Arc<AppState>>, user: AuthUser, Pat
 }
 
 pub async fn revoke(State(s): State<Arc<AppState>>, user: AuthUser, Path(id): Path<Id>) -> ApiResult<StatusCode> {
-    let row: Option<(Id,)> = sqlx::query_as("SELECT file_id FROM share_links WHERE id = $1 AND revoked_at IS NULL").bind(id).fetch_optional(&s.db).await?;
-    let (fid,) = row.ok_or(ApiError::NotFound)?;
-    crate::acl::require_file(&s.db, &user.0, fid, crate::acl::EDIT).await?;
+    let row: Option<(Id, Option<String>)> = sqlx::query_as("SELECT file_id, created_by_id FROM share_links WHERE id = $1 AND revoked_at IS NULL").bind(id).fetch_optional(&s.db).await?;
+    let (fid, owner) = row.ok_or(ApiError::NotFound)?;
+    let my = crate::acl::require_file(&s.db, &user.0, fid, crate::acl::EDIT).await?;
+    // Edit turns off its own links only; other people's links need Manage.
+    if my < crate::acl::MANAGE && owner.as_deref() != Some(user.0.id.as_str()) {
+        return Err(ApiError::BadRequest("With Edit access you can turn off only the links you made. Others' links need Manage.".into()));
+    }
     sqlx::query("UPDATE share_links SET revoked_at = now() WHERE id = $1").bind(id).execute(&s.db).await?;
     let (sys, name): (String, String) = sqlx::query_as("SELECT system_id, name FROM files WHERE id = $1").bind(fid).fetch_one(&s.db).await?;
     crate::basket::log_activity(&s.db, &user.0, "turned off a public link", &name, "file", Some(fid), &sys).await;

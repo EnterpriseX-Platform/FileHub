@@ -179,6 +179,21 @@ async fn ensure(db: &PgPool, sys: &str, key: &str, parent: Option<&str>, name: &
 
 /// A folder made by a basket's folder rule: inherits access, made once per path.
 pub(crate) async fn ensure_folder(db: &PgPool, sys: &str, key: &str, parent: Option<&str>, name: &str) -> ApiResult<String> {
+    // A folder of that name already there (e.g. one a person made) is used, not a second one beside it.
+    let known: Option<String> = sqlx::query_scalar(
+        "SELECT f.id FROM layout_folders l JOIN folders f ON f.id = l.folder_id WHERE l.system_id = $1 AND l.path_key = $2 AND f.deleted_at IS NULL",
+    ).bind(sys).bind(key).fetch_optional(db).await?;
+    if known.is_none() {
+        let fname = folder_name(name);
+        let same: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM folders WHERE system_id = $1 AND parent_id IS NOT DISTINCT FROM $2 AND lower(name) = lower($3) AND deleted_at IS NULL ORDER BY created_at LIMIT 1",
+        ).bind(sys).bind(parent).bind(&fname).fetch_optional(db).await?;
+        if let Some(id) = same {
+            sqlx::query("INSERT INTO layout_folders (system_id, path_key, folder_id) VALUES ($1,$2,$3) ON CONFLICT (system_id, path_key) DO UPDATE SET folder_id = EXCLUDED.folder_id")
+                .bind(sys).bind(key).bind(&id).execute(db).await?;
+            return Ok(id);
+        }
+    }
     ensure(db, sys, key, parent, name, None, FolderOpts { inherit: true, keep_versions: None }).await
 }
 

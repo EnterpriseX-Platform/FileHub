@@ -90,6 +90,13 @@ export const BASKET_COLORS: { value: string; color: string }[] = [
   { value: "brown", color: "#8a3800" }, { value: "red", color: "#da1e28" }, { value: "teal", color: "#007d79" }, { value: "magenta", color: "#d02670" },
 ];
 const TONE_ALIAS: Record<string, string> = { violet: "purple", fuchsia: "magenta", rose: "red", cyan: "blue", sky: "blue", emerald: "green", amber: "brown", orange: "brown" };
+/// A basket's mark: its uploaded icon, else its color (dot or square with a folder).
+export function BasketMark({ b, size = 12, square, children }: { b: { tone?: string | null; icon?: string | null; name?: string }; size?: number; square?: boolean; children?: React.ReactNode }) {
+  if (b.icon) return <img className={square ? "cx-bicon" : "cx-bdot"} src={b.icon} alt="" style={{ width: size, height: size, objectFit: "contain", background: "transparent" }} />;
+  if (square) return <span className="cx-bicon" style={{ background: basketColor(b.tone), width: size, height: size }}>{children}</span>;
+  return <span className="cx-bdot" style={{ background: basketColor(b.tone) }} />;
+}
+
 export function basketColor(tone: string | null | undefined): string {
   if (!tone) return "var(--cx-brand)";
   if (/^#[0-9a-f]{3,8}$/i.test(tone)) return tone;

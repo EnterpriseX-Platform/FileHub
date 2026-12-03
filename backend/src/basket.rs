@@ -202,6 +202,10 @@ pub struct Settings {
     /// sub-folder named after its value (under the folder the file goes to).
     #[serde(default)]
     pub folder_rule: Vec<String>,
+    /// Dynamic folders: levels of the virtual folder tree (field keys or the
+    /// built-in `_year`, `_org`, `_system`, `_stage`, `_screen`).
+    #[serde(default)]
+    pub dynamic_folders: Vec<String>,
 }
 
 pub async fn load_settings(db: &PgPool, sys: &str) -> Result<Settings, ApiError> {
@@ -218,6 +222,8 @@ pub async fn load_settings(db: &PgPool, sys: &str) -> Result<Settings, ApiError>
         use_statuses: sqlx::query_scalar("SELECT use_statuses FROM systems WHERE id = $1")
             .bind(sys).fetch_optional(db).await?.unwrap_or(true),
         folder_rule: sqlx::query_scalar("SELECT folder_rule FROM systems WHERE id = $1")
+            .bind(sys).fetch_optional(db).await?.unwrap_or_default(),
+        dynamic_folders: sqlx::query_scalar("SELECT dynamic_folders FROM systems WHERE id = $1")
             .bind(sys).fetch_optional(db).await?.unwrap_or_default(),
     })
 }
@@ -274,6 +280,12 @@ pub async fn put_settings(
         if !keys.contains(k) { return Err(bad(format!("Folder rule uses {k}, which is not a field of this basket."))); }
     }
     if b.folder_rule.len() > 5 { return Err(bad("A folder rule can have at most 5 levels.")); }
+    for k in &b.dynamic_folders {
+        if !crate::dynamic::BUILT_IN.iter().any(|(b, _)| b == k) && !keys.contains(k) {
+            return Err(bad(format!("Dynamic folders use {k}, which is not a field of this basket.")));
+        }
+    }
+    if b.dynamic_folders.len() > 6 { return Err(bad("Dynamic folders can have at most 6 levels.")); }
     if b.statuses.is_empty() { return Err(bad("A basket needs at least one status.")); }
     if b.statuses.iter().filter(|x| x.is_initial).count() != 1 { return Err(bad("Mark exactly one status as the initial status.")); }
     let mut codes = std::collections::HashSet::new();
@@ -308,7 +320,7 @@ pub async fn put_settings(
 
     // ---- write --------------------------------------------------------------
     let mut tx = s.db.begin().await?;
-    sqlx::query("UPDATE systems SET use_statuses = $2, folder_rule = $3 WHERE id = $1").bind(&sys).bind(b.use_statuses).bind(&b.folder_rule).execute(&mut *tx).await?;
+    sqlx::query("UPDATE systems SET use_statuses = $2, folder_rule = $3, dynamic_folders = $4 WHERE id = $1").bind(&sys).bind(b.use_statuses).bind(&b.folder_rule).bind(&b.dynamic_folders).execute(&mut *tx).await?;
     for t in ["basket_categories", "basket_fields", "basket_statuses", "basket_status_transitions"] {
         sqlx::query(&format!("DELETE FROM {t} WHERE system_id = $1")).bind(&sys).execute(&mut *tx).await?;
     }
@@ -978,4 +990,40 @@ pub async fn summary(State(s): State<Arc<AppState>>, user: AuthUser, Path(sys): 
             (SELECT quota_bytes FROM systems WHERE id = $1)"#,
     ).bind(&sys).fetch_one(&s.db).await?;
     Ok(Json(BasketSummary { awaiting, approved_month, expiring, used_bytes, quota_bytes }))
+}
+
+// -----------------------------------------------------------------------------
+// Basket icon (Settings › General)
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct IconIn {
+    /// data:image/png;base64,… or data:image/jpeg;base64,… ; null removes the icon.
+    pub icon: Option<String>,
+}
+
+/// PUT /api/baskets/:id/icon — needs Manage on the basket. PNG or JPEG, at most 1 MB.
+pub async fn put_icon(State(s): State<Arc<AppState>>, user: AuthUser, Path(sys): Path<String>, Json(b): Json<IconIn>) -> ApiResult<Json<Value>> {
+    acl::require_folder(&s.db, &user.0, &sys, None, MANAGE).await?;
+    let icon = match b.icon.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        None => None,
+        Some(v) => {
+            let (head, data) = v.split_once(',').ok_or_else(|| bad("The icon must be a PNG or JPG image."))?;
+            let kind = match head {
+                "data:image/png;base64" => "png",
+                "data:image/jpeg;base64" | "data:image/jpg;base64" => "jpg",
+                _ => return Err(bad("The icon must be a PNG or JPG image.")),
+            };
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|_| bad("The icon file can't be read."))?;
+            if bytes.len() > 1024 * 1024 { return Err(bad("The icon must be 1 MB or smaller.")); }
+            // The bytes must really be the image type they claim (not a renamed file).
+            let ok = match kind { "png" => bytes.starts_with(&[0x89, b'P', b'N', b'G']), _ => bytes.starts_with(&[0xFF, 0xD8, 0xFF]) };
+            if !ok { return Err(bad("The icon must be a PNG or JPG image.")); }
+            Some(v.to_string())
+        }
+    };
+    sqlx::query("UPDATE systems SET icon = $2 WHERE id = $1 AND deleted_at IS NULL").bind(&sys).bind(&icon).execute(&s.db).await?;
+    log_activity(&s.db, &user.0, if icon.is_some() { "basket icon changed" } else { "basket icon removed" }, &sys, "basket", None, &sys).await;
+    Ok(Json(serde_json::json!({ "icon": icon })))
 }
