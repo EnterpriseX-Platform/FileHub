@@ -2770,6 +2770,15 @@ pub async fn upsert_rotation_policy(
     // indexes the migration laid down.  Pick a fresh id for new rows; the
     // RETURNING handles both insert and update equally.
     let new_id = crate::new_id();
+    // The workspace policy is a single row (it has no scope_id): update it in place.
+    if body.scope_type == "workspace" {
+        let row: Option<RotationPolicy> = sqlx::query_as(
+            r#"UPDATE rotation_policies SET keep_last_n_versions = $1, archive_after_days = $2, delete_after_days = $3, updated_at = now()
+                WHERE scope_type = 'workspace' RETURNING *"#)
+            .bind(body.keep_last_n_versions).bind(body.archive_after_days).bind(body.delete_after_days)
+            .fetch_optional(&s.db).await?;
+        if let Some(r) = row { return Ok(Json(r)); }
+    }
     let row: RotationPolicy = sqlx::query_as(
         r#"INSERT INTO rotation_policies
               (id, scope_type, scope_id, keep_last_n_versions, archive_after_days, delete_after_days, updated_at)

@@ -484,8 +484,8 @@ export function ShareModal({ rtype, rid, name, publicLinks, onClose }: {
             <TextField label="Add people, groups or agencies" placeholder="Name, email or agency code" value={q} onChange={(e) => setQ(e.target.value)} />
             <Dropdown label="Access" value={canManage ? newLevel : "view"} options={canManage ? LEVELS : LEVELS.slice(0, 1)} onChange={setNewLevel} disabled={!canManage} />
           </div>
-          {found.length > 0 && (
-            <div className="cx-dd-menu" style={{ right: 128 }} role="listbox">
+          {found.some((p) => !rows.some((r) => r.principal === p.principal)) && (
+            <div className="cx-dd-menu" style={{ position: "static", marginTop: 4, maxHeight: 240 }} role="listbox">
               {found.filter((p) => !rows.some((r) => r.principal === p.principal)).map((p) => (
                 <button key={p.principal} className="cx-dd-opt" onClick={() => {
                   setRows((r) => [...r, { principal: p.principal, label: p.label, level: canManage ? newLevel : "view", isNew: true }]); setQ(""); setFound([]);
