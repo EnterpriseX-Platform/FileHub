@@ -240,6 +240,8 @@ pub async fn put_file(
     // new bytes.  Save edits as a NEW version so we never destroy history.
     // We also pull system_id / org_id / created_by so the quota check below
     // can enforce the same nested caps as a regular upload.
+    // A retention-locked file can't take edits from the office editor.
+    crate::objectlock::guard_edit(&s.db, file_id, None).await?;
     let row: Option<(String, String, String, bool, i64, i64, String, String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT name, bucket, object_key, encrypted, version, size_bytes, status, \
                 system_id, org_id, created_by \

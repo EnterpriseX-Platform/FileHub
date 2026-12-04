@@ -28,6 +28,7 @@ export function FilePanel({ fileId, settingsFor, onClose, onChanged, onShare, on
   const [eff, setEff] = React.useState<Effective | null>(null);
   const [settings, setSettings] = React.useState<Settings | null>(null);
   const [origin, setOrigin] = React.useState<Origin | null>(null);
+  const [lock, setLock] = React.useState<{ mode?: string | null; retain_until?: string | null; legal_hold?: boolean } | null>(null);
   const [tab, setTab] = React.useState<TabId>("details");
   const [err, setErr] = React.useState<string | null>(null);
   const [verPct, setVerPct] = React.useState<number | null>(null);
@@ -52,6 +53,7 @@ export function FilePanel({ fileId, settingsFor, onClose, onChanged, onShare, on
       try {
         const file = await api<FileRow>(`/files/${fileId}`);
         api<Origin | null>(`/files/${fileId}/origin`).then(setOrigin).catch(() => setOrigin(null));
+        api<{ mode?: string | null; retain_until?: string | null; legal_hold?: boolean }>(`/files/${fileId}/lock`).then(setLock).catch(() => setLock(null));
         const [e, s] = await Promise.all([api<Effective>(`/acl/file/${fileId}/effective`), settingsFor(file.system_id)]);
         if (off) return;
         setF(file); setEff(e); setSettings(s);
@@ -173,6 +175,9 @@ export function FilePanel({ fileId, settingsFor, onClose, onChanged, onShare, on
                 <dt>Created</dt><dd className="cx-num">{when(f.created_at)}</dd>
                 <dt>Modified</dt><dd className="cx-num">{when(f.modified_at)}</dd>
                 <dt>Size</dt><dd className="cx-num">{bytes(f.size_bytes)} · version {f.version}</dd>
+                {(lock?.legal_hold || (lock?.retain_until && new Date(lock.retain_until) > new Date())) && <><dt>Locked</dt><dd>{lock?.legal_hold
+                  ? "Legal hold · can't be changed or deleted"
+                  : <>Until <span className="cx-num">{when(lock!.retain_until!, false)}</span> · can't be changed or deleted · {lock?.mode === "COMPLIANCE" ? "nobody can lift" : "admins can lift"}</>}</dd></>}
                 <dt>Encrypted</dt><dd>{f.encrypted ? "Yes" : <>No{can("upload_version") && encChoice && <> · <button className="cx-link" disabled={encBusy} onClick={encryptNow}>Encrypt this file</button></>}</>}</dd>
                 <dt>Your access</dt><dd style={{ textTransform: "capitalize" }}>{eff?.level}</dd>
                 <dt>ID</dt><dd className="cx-mono" style={{ fontSize: 12, wordBreak: "break-all" }}>{f.id}</dd>

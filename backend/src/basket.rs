@@ -704,6 +704,7 @@ pub async fn move_items(
         if lvl < acl::MANAGE && content_locked(&s.db, &fsys, &st).await? {
             return Err(ApiError::ContentLocked("This file's status locks it. Someone with Manage access can change the status or move it.".into()));
         }
+        crate::objectlock::guard_edit(&s.db, *id, Some(&user.0)).await?;
     }
 
     // Folders: no cycles; collect each subtree.

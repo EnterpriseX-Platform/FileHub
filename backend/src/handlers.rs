@@ -1796,6 +1796,7 @@ pub(crate) async fn check_version_target(s: &AppState, user: &crate::auth::User,
     if crate::basket::content_locked(&s.db, &file.system_id, &file.status).await? {
         return Err(ApiError::ContentLocked("This file's status locks its content. Change the status before uploading a new version.".into()));
     }
+    crate::objectlock::guard_edit(&s.db, id, Some(user)).await?;
     Ok(file)
 }
 
@@ -1895,6 +1896,11 @@ pub async fn patch_file(
         .bind(id).fetch_optional(&s.db).await?
         .ok_or(ApiError::NotFound)?;
     let my_level = crate::acl::require_file(&s.db, &user.0, id, crate::acl::EDIT).await?;
+    // Retention lock: the name and place of a locked file stay as they are.
+    let renames = p.name.as_ref().map(|n| n != &file.name).unwrap_or(false);
+    let moves = p.folder_id.as_ref().map(|f| f.as_deref() != file.folder_id.as_deref()).unwrap_or(false)
+        || p.system_id.as_ref().map(|v| v != &file.system_id).unwrap_or(false);
+    if renames || moves { crate::objectlock::guard_edit(&s.db, id, Some(&user.0)).await?; }
     if p.name.as_ref().map(|n| n != &file.name).unwrap_or(false)
         && crate::basket::content_locked(&s.db, &file.system_id, &file.status).await? {
         return Err(ApiError::BadRequest("This file's status locks it. Change the status before renaming.".into()));

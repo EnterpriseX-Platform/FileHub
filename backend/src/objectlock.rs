@@ -45,6 +45,20 @@ pub async fn get(db: &PgPool, file_id: Id) -> Result<Lock, ApiError> {
         .bind(file_id).fetch_optional(db).await?.unwrap_or_default())
 }
 
+/// Refuse to change a locked file (rename, new version, edit, move) until the lock ends.
+/// Like delete: on legal hold or COMPLIANCE nobody may; GOVERNANCE lets an admin.
+pub async fn guard_edit(db: &PgPool, file_id: Id, user: Option<&User>) -> Result<(), ApiError> {
+    let lock = get(db, file_id).await?;
+    if lock.legal_hold {
+        return Err(ApiError::Denied("This file is on legal hold and can't be changed.".into()));
+    }
+    if lock.retained() && (lock.compliance() || user.map(|u| u.role != "admin").unwrap_or(true)) {
+        let until = lock.retain_until.map(|t| t.format("%-d %b %Y").to_string()).unwrap_or_default();
+        return Err(ApiError::Denied(format!("This file is locked until {until} and can't be changed (rename, new version, edit or move).")));
+    }
+    Ok(())
+}
+
 /// Refuse to delete (Trash or forever) a file that is locked or on legal hold.
 pub async fn guard_delete(db: &PgPool, file_id: Id, user: &User) -> Result<(), ApiError> {
     let lock = get(db, file_id).await?;
