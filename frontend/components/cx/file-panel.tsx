@@ -177,7 +177,7 @@ export function FilePanel({ fileId, settingsFor, onClose, onChanged, onShare, on
                 <dt>Size</dt><dd className="cx-num">{bytes(f.size_bytes)} · version {f.version}</dd>
                 {(lock?.legal_hold || (lock?.retain_until && new Date(lock.retain_until) > new Date())) && <><dt>Locked</dt><dd>{lock?.legal_hold
                   ? "Legal hold · can't be changed or deleted"
-                  : <>Until <span className="cx-num">{when(lock!.retain_until!, false)}</span> · can't be changed or deleted · {lock?.mode === "COMPLIANCE" ? "nobody can lift" : "admins can lift"}</>}</dd></>}
+                  : <>Until <span className="cx-num">{when(lock!.retain_until!, false)}</span>{" · can't be changed or deleted · "}{lock?.mode === "COMPLIANCE" ? "nobody can lift" : "admins can lift"}</>}</dd></>}
                 <dt>Encrypted</dt><dd>{f.encrypted ? "Yes" : <>No{can("upload_version") && encChoice && <> · <button className="cx-link" disabled={encBusy} onClick={encryptNow}>Encrypt this file</button></>}</>}</dd>
                 <dt>Your access</dt><dd style={{ textTransform: "capitalize" }}>{eff?.level}</dd>
                 <dt>ID</dt><dd className="cx-mono" style={{ fontSize: 12, wordBreak: "break-all" }}>{f.id}</dd>
