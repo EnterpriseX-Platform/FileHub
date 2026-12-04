@@ -75,7 +75,7 @@ pub async fn file_level(db: &PgPool, user: &User, file_id: Id) -> Result<i32, Ap
         .bind(&p).bind(&user.role).bind(&f.system_id).bind(&f.folder_id)
         .bind(file_id).bind(&f.created_by).bind(&user.id)
         .fetch_one(db).await?;
-    Ok(l.max(connector_floor(db, user, &f.system_id).await?))
+    Ok(l.max(connector_floor(db, user, &f.system_id, f.folder_id.as_deref()).await?))
 }
 
 pub async fn folder_level(db: &PgPool, user: &User, system_id: &str, folder_id: Option<&str>) -> Result<i32, ApiError> {
@@ -84,12 +84,23 @@ pub async fn folder_level(db: &PgPool, user: &User, system_id: &str, folder_id: 
     let l: i32 = sqlx::query_scalar("SELECT fh_level($1,$2,$3,$4,NULL,NULL,$5)")
         .bind(&p).bind(&user.role).bind(system_id).bind(folder_id).bind(&user.id)
         .fetch_one(db).await?;
-    Ok(l.max(connector_floor(db, user, system_id).await?))
+    Ok(l.max(connector_floor(db, user, system_id, folder_id).await?))
 }
 
 /// A connector's account in the basket it is tied to: its role (Acts as), even
-/// when the basket grants access to named people only.
-async fn connector_floor(db: &PgPool, user: &User, system_id: &str) -> Result<i32, ApiError> {
+/// when the basket grants access to named people only. Not inside a folder that
+/// stops inheriting (or one under it): there the connector needs its own grant,
+/// like anyone else.
+async fn connector_floor(db: &PgPool, user: &User, system_id: &str, folder_id: Option<&str>) -> Result<i32, ApiError> {
+    if let Some(fid) = folder_id.filter(|f| !f.is_empty()) {
+        let closed: bool = sqlx::query_scalar(
+            "WITH RECURSIVE up(id, parent_id, inherit) AS (
+                 SELECT id, parent_id, inherit FROM folders WHERE id = $1
+                 UNION ALL SELECT f.id, f.parent_id, f.inherit FROM folders f JOIN up ON f.id = up.parent_id)
+             SELECT COALESCE(bool_or(NOT inherit), false) FROM up",
+        ).bind(fid).fetch_one(db).await?;
+        if closed { return Ok(0); }
+    }
     let bound: Option<bool> = sqlx::query_scalar(
         "SELECT c.enabled AND NOT c.read_only FROM users u JOIN connectors c ON c.id = u.connector_id WHERE u.id = $1 AND c.system_id = $2",
     ).bind(&user.id).bind(system_id).fetch_optional(db).await?;
