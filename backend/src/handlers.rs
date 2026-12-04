@@ -1921,7 +1921,7 @@ pub async fn patch_file(
     }
     // A status that locks the file also locks its category and fields; only
     // Manage (the reviewer/approver) may still correct them.
-    if (p.category_code.is_some() || p.fields.is_some()) && my_level < crate::acl::MANAGE
+    if (p.category_code.is_some() || p.fields.is_some() || p.tags.is_some()) && my_level < crate::acl::MANAGE
         && crate::basket::content_locked(&s.db, &file.system_id, &file.status).await? {
         return Err(ApiError::BadRequest("This file's status locks it. Change the status before editing its details.".into()));
     }
@@ -2473,6 +2473,15 @@ pub async fn patch_workspace(
     Json(body): Json<PatchWorkspace>,
 ) -> ApiResult<Json<std::collections::HashMap<String, String>>> {
     crate::auth::require_role(&user.0, &["admin"])?;
+    if let Some(v) = body.values.get("storage_quota_bytes") {
+        let want = v.trim().parse::<f64>().unwrap_or(0.0) as i64;
+        if let Some((total, _)) = crate::storagewatch::disk_of_storage() {
+            if want > 0 && total > 0 && want as u64 > total {
+                return Err(ApiError::BadRequest(format!(
+                    "Workspace storage can't be more than the disk ({:.1} GB).", total as f64 / 1073741824.0)));
+            }
+        }
+    }
     for (k, v) in &body.values {
         if k.trim().is_empty() {
             return Err(ApiError::BadRequest("empty key".into()));

@@ -141,7 +141,7 @@ export default function UploadLinkPage() {
                   onDrop={(e) => { e.preventDefault(); setOver(false); add(e.dataTransfer.files); }}>
                   Drag files here or <b>browse</b>
                   <div className="cx-helper" style={{ marginTop: 4 }}>{m.allowed_ext?.length ? m.allowed_ext.map((x) => `.${x}`).join(" ") + " · " : ""}up to {bytes(m.max_file_bytes)} each</div>
-                  <input ref={input} type="file" multiple hidden onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = ""; }} />
+                  <input ref={input} type="file" multiple hidden onChange={(e) => { if (e.target.files) add(Array.from(e.target.files)); e.target.value = ""; }} />
                 </div>
                 {queue.length > 0 && (
                   <ul className="cx-list" style={{ background: "var(--cx-layer-2)", padding: "0 12px" }}>

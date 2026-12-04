@@ -135,10 +135,13 @@ export function BasketView({ basketId }: { basketId: string }) {
   // The caller's level on each listed file: a per-file grant can be higher
   // (or the folder lower) than the basket level, so the menu follows the file.
   const [lv, setLv] = React.useState<Record<string, number>>({});
+  // Files the caller can't change or delete while a retention lock / legal hold lasts.
+  const [held, setHeld] = React.useState<Record<string, boolean>>({});
   React.useEffect(() => {
     const ids = (files ?? []).map((f) => f.id);
-    if (ids.length === 0) { setLv({}); return; }
+    if (ids.length === 0) { setLv({}); setHeld({}); return; }
     let off = false;
+    api<Record<string, boolean>>("/files/locks", { method: "POST", json: { ids } }).then((m) => { if (!off) setHeld(m); }).catch(() => {});
     api<Record<string, number>>("/acl/levels", { method: "POST", json: { ids } }).then((m) => { if (!off) setLv(m); }).catch(() => {});
     return () => { off = true; };
   }, [files]);
@@ -437,6 +440,7 @@ export function BasketView({ basketId }: { basketId: string }) {
                   const miss = missing(f);
                   const m = meta(f.metadata);
                   const locks = useSt && !!settings?.statuses.find((st) => st.code === f.status)?.locks_content;
+                  const kept = !!held[f.id];
                   return (
                     <React.Fragment key={f.id}>
                       <tr aria-selected={on} onDoubleClick={() => router.push(`/view/${f.id}`)}>
@@ -454,14 +458,14 @@ export function BasketView({ basketId }: { basketId: string }) {
                           { label: "Details", icon: <I.rules />, onClick: () => openFile(f.id) },
                           { label: "Download", icon: <I.download />, onClick: () => { window.location.href = `${BASE_PATH}/api/files/${f.id}/download`; } },
                           { label: "Add to download list", icon: <I.add />, onClick: () => addToDownloads([{ kind: "file", id: f.id }]) },
-                          ...(fEdit(f.id) && !locks ? [{ label: "Rename", icon: <I.edit />, onClick: () => setModal(<NameModal title="Rename file" action="Rename" initial={f.name} onClose={() => setModal(null)}
+                          ...(fEdit(f.id) && !locks && !kept ? [{ label: "Rename", icon: <I.edit />, onClick: () => setModal(<NameModal title="Rename file" action="Rename" initial={f.name} onClose={() => setModal(null)}
                             onSubmit={async (name) => { await api(`/files/${f.id}`, { method: "PATCH", json: { name } }); toast({ text: "File renamed." }); refresh(); }} />) }] : []),
-                          ...(fEdit(f.id) && (!locks || fManage(f.id)) ? [{ label: "Move", icon: <I.move />, onClick: () => doMove([f.id], []) }] : []),
+                          ...(fEdit(f.id) && (!locks || fManage(f.id)) && !kept ? [{ label: "Move", icon: <I.move />, onClick: () => doMove([f.id], []) }] : []),
                           { label: "Share", icon: <I.share />, onClick: () => doShare("file", f.id, f.name) },
                           ...(useSt && fEdit(f.id) ? [{ label: "Change status", icon: <I.review />, onClick: () => doStatus(f) }] : []),
                           ...(fManage(f.id) && !f.encrypted ? [{ label: "Encrypt file", icon: <I.lock />, onClick: () => setModal(<Confirm title={`Encrypt ${f.name}?`} action="Encrypt" body="The file and its earlier versions are stored encrypted. People with access open it as before."
                             onClose={() => setModal(null)} onConfirm={async () => { await api(`/files/${f.id}/encrypt`, { method: "POST" }); toast({ text: `${f.name} is encrypted.` }); refresh(); }} />) }] : []),
-                          ...(fEdit(f.id) && (!locks || fManage(f.id)) ? ["sep" as const, { label: "Delete", icon: <I.trash />, danger: true, onClick: () => doDelete([f.id], []) }] : []),
+                          ...(fEdit(f.id) && (!locks || fManage(f.id)) && !kept ? ["sep" as const, { label: "Delete", icon: <I.trash />, danger: true, onClick: () => doDelete([f.id], []) }] : []),
                         ]} /></td>
                       </tr>
                       {miss.length > 0 && (

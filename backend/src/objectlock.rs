@@ -131,3 +131,19 @@ fn describe(l: &Lock) -> String {
         _ => "lock removed".into(),
     }
 }
+
+#[derive(Deserialize)]
+pub struct HeldReq { pub ids: Vec<String> }
+
+/// POST /api/files/locks {"ids": [...]} — the files among `ids` that the caller
+/// can't change or delete because of a retention lock or legal hold (true), so a
+/// list hides Rename / Move / Delete for them.
+pub async fn held(State(s): State<Arc<AppState>>, user: AuthUser, Json(b): Json<HeldReq>) -> ApiResult<Json<std::collections::HashMap<String, bool>>> {
+    let ids: Vec<String> = b.ids.into_iter().take(500).collect();
+    let admin = user.0.role == "admin";
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT file_id::text FROM object_locks WHERE file_id::text = ANY($1)
+           AND (legal_hold OR (retain_until > now() AND (mode = 'COMPLIANCE' OR NOT $2)))",
+    ).bind(&ids).bind(admin).fetch_all(&s.db).await?;
+    Ok(Json(rows.into_iter().map(|(id,)| (id, true)).collect()))
+}

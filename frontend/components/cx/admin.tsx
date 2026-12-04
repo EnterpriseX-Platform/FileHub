@@ -127,7 +127,7 @@ export function BasketSettings({ id, embedded }: { id: string; embedded?: boolea
             </Opt>
             <Opt title="Keep all versions"><Toggle label="Keep all versions" on={s.policy.keep_versions !== false} onChange={(v) => pol({ keep_versions: v })} /></Opt>
             <Opt title="Lock files (retention)" side={
-              <span style={{ display: "inline-flex", gap: 8 }}>
+              <span style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end", maxWidth: "100%", minWidth: 0 }}>
                 <Dropdown value={String(s.policy.lock_days ?? 0)}
                   options={[{ value: "0", label: "Off" }, { value: "30", label: "30 days" }, { value: "90", label: "90 days" }, { value: "365", label: "365 days" }, { value: "1825", label: "5 years" }, { value: "3650", label: "10 years" }]}
                   onChange={(v) => { const d = parseInt(v, 10); pol(d > 0 ? { lock_days: d, lock_mode: s.policy.lock_mode ?? "GOVERNANCE" } : { lock_days: null, lock_mode: null }); }} />

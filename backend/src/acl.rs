@@ -71,18 +71,33 @@ pub async fn file_level(db: &PgPool, user: &User, file_id: Id) -> Result<i32, Ap
     .ok_or(ApiError::NotFound)?;
     if personal_block(db, user, &f.system_id).await? { return Ok(0); }
     let p = principals(db, user).await?;
-    Ok(sqlx::query_scalar("SELECT fh_level($1,$2,$3,$4,$5,$6,$7)")
+    let l: i32 = sqlx::query_scalar("SELECT fh_level($1,$2,$3,$4,$5,$6,$7)")
         .bind(&p).bind(&user.role).bind(&f.system_id).bind(&f.folder_id)
         .bind(file_id).bind(&f.created_by).bind(&user.id)
-        .fetch_one(db).await?)
+        .fetch_one(db).await?;
+    Ok(l.max(connector_floor(db, user, &f.system_id).await?))
 }
 
 pub async fn folder_level(db: &PgPool, user: &User, system_id: &str, folder_id: Option<&str>) -> Result<i32, ApiError> {
     if personal_block(db, user, system_id).await? { return Ok(0); }
     let p = principals(db, user).await?;
-    Ok(sqlx::query_scalar("SELECT fh_level($1,$2,$3,$4,NULL,NULL,$5)")
+    let l: i32 = sqlx::query_scalar("SELECT fh_level($1,$2,$3,$4,NULL,NULL,$5)")
         .bind(&p).bind(&user.role).bind(system_id).bind(folder_id).bind(&user.id)
-        .fetch_one(db).await?)
+        .fetch_one(db).await?;
+    Ok(l.max(connector_floor(db, user, system_id).await?))
+}
+
+/// A connector's account in the basket it is tied to: its role (Acts as), even
+/// when the basket grants access to named people only.
+async fn connector_floor(db: &PgPool, user: &User, system_id: &str) -> Result<i32, ApiError> {
+    let bound: Option<bool> = sqlx::query_scalar(
+        "SELECT c.enabled AND NOT c.read_only FROM users u JOIN connectors c ON c.id = u.connector_id WHERE u.id = $1 AND c.system_id = $2",
+    ).bind(&user.id).bind(system_id).fetch_optional(db).await?;
+    Ok(match bound {
+        Some(true) => match user.role.as_str() { "admin" => MANAGE, "editor" => EDIT, _ => VIEW },
+        Some(false) => VIEW,
+        None => 0,
+    })
 }
 
 /// Someone else's personal drive: no access whatever the grants say

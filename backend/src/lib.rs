@@ -393,6 +393,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/webhooks/:id",           axum::routing::delete(webhooks::remove))
         .route("/api/webhooks/:id/deliveries", get(webhooks::deliveries))
         .route("/api/webhooks/:id/test",      axum::routing::post(webhooks::test))
+        .route("/api/files/locks",            axum::routing::post(objectlock::held))
         .route("/api/files/:id/lock",         get(objectlock::get_lock).put(objectlock::put_lock))
         .route("/api/me/stars",               get(stars::list))
         .route("/api/me/stars/:kind/:id",     axum::routing::put(stars::add).delete(stars::remove))

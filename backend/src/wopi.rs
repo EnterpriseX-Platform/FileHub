@@ -348,7 +348,8 @@ pub async fn office_url(
         .map_err(|_| ApiError::NotFound)?;
     let (sys, status): (String, String) = sqlx::query_as("SELECT system_id, status FROM files WHERE id = $1")
         .bind(file_id).fetch_one(&s.db).await?;
-    let locked = crate::basket::content_locked(&s.db, &sys, &status).await?;
+    let locked = crate::basket::content_locked(&s.db, &sys, &status).await?
+        || crate::objectlock::guard_edit(&s.db, file_id, Some(&user.0)).await.is_err();
 
     if !OFFICE_TYPES.contains(&file_type.as_str()) {
         return Err(ApiError::BadRequest("not an office document".into()));

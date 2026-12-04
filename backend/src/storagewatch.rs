@@ -22,6 +22,9 @@ fn disk(path: &str) -> Option<(u64, u64)> {
     Some((st.f_blocks as u64 * f, st.f_bavail as u64 * f))
 }
 
+/// (total, free) bytes of the disk holding the file store.
+pub fn disk_of_storage() -> Option<(u64, u64)> { disk(&root()) }
+
 fn root() -> String {
     std::env::var("STORAGE_ROOT").unwrap_or_else(|_| "./storage".into())
 }

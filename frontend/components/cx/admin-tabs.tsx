@@ -438,6 +438,7 @@ function StorageNow() {
         <span className="cx-num">{bytes(s.used_bytes)}{s.workspace_limit_bytes > 0 ? ` of ${bytes(s.workspace_limit_bytes)} · ${s.workspace_free_percent}% free` : ""}</span></div>
       <div className="cx-field"><span className="cx-label">Disk</span>
         <span className="cx-num">{s.disk_total_bytes > 0 ? `${bytes(s.disk_free_bytes)} free of ${bytes(s.disk_total_bytes)} · ${s.disk_free_percent}%` : "—"}{s.low ? " · low" : ""}</span></div>
+      {s.disk_total_bytes > 0 && s.workspace_limit_bytes > s.disk_total_bytes && <div className="cx-span"><Note kind="error">Workspace storage ({bytes(s.workspace_limit_bytes)}) is more than the disk ({bytes(s.disk_total_bytes)}). Set it to the disk size or less.</Note></div>}
       <div><Btn kind="tertiary" md onClick={async () => {
         try { const r = await api<S>("/admin/storage/check", { method: "POST" }); setS(r); toast({ text: r.low ? `Storage is low · ${r.admins_notified} admins notified.` : "Storage is fine." }); }
         catch (e) { toast({ text: (e as Error).message, error: true }); }
