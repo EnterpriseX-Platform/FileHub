@@ -57,9 +57,13 @@ pub async fn by_token(db: &sqlx::PgPool, headers: &HeaderMap) -> ApiResult<Optio
     let presented = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer ")).map(str::trim).unwrap_or("");
     let mut c: Option<Connector> = if presented.is_empty() { None } else {
-        sqlx::query_as(&format!("SELECT {COLS} FROM connectors WHERE token_hash = $1 AND kind = $2 AND enabled"))
+        sqlx::query_as(&format!("SELECT {COLS} FROM connectors WHERE token_hash = $1 AND kind = $2"))
             .bind(hash_api_key(presented)).bind(LEGACY).fetch_optional(db).await?
     };
+    // A registered token of a connector that's turned off: say so (still 401), never fall back to another connector.
+    if let Some(off) = c.as_ref().filter(|x| !x.enabled) {
+        return Err(crate::error::ApiError::UnauthorizedMsg(format!("Connector {} is turned off. Turn it on in Admin › Connectors.", off.name)));
+    }
     // No registered token: only a connector set to trust callers takes the
     // request, and only when it was made inside the cluster, or when it brings a
     // token signed by the legacy issuer (`LEGACY_JWT_KEY_URL`) — what the old
@@ -152,6 +156,14 @@ pub async fn system_for_referer(db: &sqlx::PgPool, headers: &HeaderMap) -> Optio
 /// Which connector a request belongs to, for the call log: its token, else
 /// the page it came from, else "Callers inside the cluster" for direct calls.
 pub async fn name_for_request(db: &sqlx::PgPool, headers: &HeaderMap) -> Option<String> {
+    // The connector whose token was sent, on or off.
+    let presented = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ")).map(str::trim).unwrap_or("");
+    if !presented.is_empty() {
+        let n: Option<String> = sqlx::query_scalar("SELECT name FROM connectors WHERE token_hash = $1 AND kind = $2")
+            .bind(hash_api_key(presented)).bind(LEGACY).fetch_optional(db).await.ok().flatten();
+        if n.is_some() { return n; }
+    }
     if let Ok(Some(c)) = by_token(db, headers).await { return Some(c.name); }
     if let Some(r) = referer(headers) {
         let rows: Vec<(String, String)> = sqlx::query_as(

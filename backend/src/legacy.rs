@@ -369,7 +369,20 @@ async fn upload(
     // If ignored, the file lands at the root and callers listing by parentFolderId
     // would not find it, so the legacy ID is "reserved" — a folder is created with
     // the same id (ids are text) ⇒ getFiles?parentFolderId=<legacy id> still works.
-    let wanted = system_from_request(&s, &headers).await;
+    let mut wanted = system_from_request(&s, &headers).await;
+    // A connector with its own token (an outside system) that is tied to a basket
+    // writes into that basket only. Connectors without a token (in-house systems
+    // trusted inside the cluster) keep filing through the fiscal-year layout.
+    let bound: Option<String> = sqlx::query_scalar(
+        "SELECT c.system_id FROM users u JOIN connectors c ON c.id = u.connector_id WHERE u.id = $1 AND c.system_id IS NOT NULL AND c.token_hash IS NOT NULL",
+    ).bind(&user.id).fetch_optional(&s.db).await?;
+    if let Some(b) = &bound {
+        if wanted.as_deref().map(|w| w != b).unwrap_or(false) && headers.contains_key("x-filehub-system") {
+            if let Some(st) = up.staged.take() { s.storage.discard(st).await; }
+            return Err(ApiError::Denied("This connector files into its own basket only (see Admin › Connectors).".into()));
+        }
+        wanted = Some(b.clone());
+    }
 
     // Fiscal-year folder layout: applies when the caller says which organisation
     // or source system the file belongs to, or sends no folder of its own (then
@@ -399,7 +412,12 @@ async fn upload(
         let checked = match fv { Ok(v) => crate::basket::validate_fields(&s.db, sys, &v, true).await.map(|_| ()), Err(e) => Err(e) };
         if let Err(e) = checked { if let Some(st) = up.staged.take() { s.storage.discard(st).await; } return Err(e); }
     }
-    let placed = match crate::layout::place_in(&s.db, &hint, Some(&user), wanted.as_deref()).await {
+    // A bound connector's files follow the layout only when it's its own basket's layout.
+    let layout_ok = match &bound {
+        Some(b) => crate::layout::target_basket(&s.db, &hint, Some(b)).await?.as_deref() == Some(b.as_str()),
+        None => true,
+    };
+    let placed = match if layout_ok { crate::layout::place_in(&s.db, &hint, Some(&user), wanted.as_deref()).await } else { Ok(None) } {
         Ok(p) => p,
         Err(e) => { if let Some(st) = up.staged.take() { s.storage.discard(st).await; } return Err(e); }
     };
@@ -407,6 +425,10 @@ async fn upload(
 
     let (folder_id, folder_system) = match up.parent_folder_id.as_deref() {
         Some(v) => match ensure_legacy_folder(&s, v, &user, wanted.as_deref()).await {
+            Ok((_, sys)) if bound.as_deref().map(|b| b != sys).unwrap_or(false) => {
+                if let Some(st) = up.staged.take() { s.storage.discard(st).await; }
+                return Err(ApiError::Denied("This connector files into its own basket only; parentFolderId is in another basket.".into()));
+            }
             Ok((f, sys)) => (Some(f), Some(sys)),
             Err(e) => { if let Some(st) = up.staged.take() { s.storage.discard(st).await; } return Err(e); }
         },

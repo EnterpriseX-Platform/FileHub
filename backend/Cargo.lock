@@ -744,6 +744,7 @@ dependencies = [
  "hmac",
  "image",
  "jsonwebtoken",
+ "libc",
  "lopdf",
  "md-5",
  "mime_guess",

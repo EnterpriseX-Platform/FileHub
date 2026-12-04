@@ -32,6 +32,7 @@ async fn main() -> anyhow::Result<()> {
     filehub_backend::connectors::import_from_env(&state.db).await;
     tokio::spawn(filehub_backend::mount::run_worker(state.clone()));
     tokio::spawn(filehub_backend::layout::run_worker(state.clone()));
+    tokio::spawn(filehub_backend::storagewatch::run_worker(state.clone()));
 
     let rotation_secs: u64 = std::env::var("ROTATION_INTERVAL_SECS")
         .ok().and_then(|v| v.parse().ok()).unwrap_or(3600);

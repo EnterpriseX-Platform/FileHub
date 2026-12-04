@@ -212,6 +212,7 @@ pub async fn create_system(
     let tone        = body.tone.unwrap_or_else(|| "slate".into());
     let description = body.description;
     let quota       = body.quota_bytes.unwrap_or(0).max(0);
+    basket_limit_fits(&s.db, quota).await?;
 
     let row: System = sqlx::query_as(
         r#"INSERT INTO systems
@@ -263,6 +264,7 @@ pub async fn patch_system(
     let new_status      = body.status.unwrap_or(cur.status);
     let new_description = body.description.or(cur.description);
     let new_quota       = body.quota_bytes.unwrap_or(cur.quota_bytes).max(0);
+    if new_quota != cur.quota_bytes { basket_limit_fits(&s.db, new_quota).await?; }
 
     let row: System = sqlx::query_as(
         r#"UPDATE systems
@@ -2450,6 +2452,19 @@ pub async fn branding(State(s): State<Arc<AppState>>) -> ApiResult<Json<serde_js
 #[derive(Debug, Deserialize)]
 pub struct PatchWorkspace {
     pub values: std::collections::HashMap<String, String>,
+}
+
+/// A basket's limit can't be more than the whole workspace's storage.
+async fn basket_limit_fits(db: &sqlx::PgPool, quota: i64) -> ApiResult<()> {
+    if quota <= 0 { return Ok(()); }
+    let cap: Option<i64> = sqlx::query_scalar::<_, String>("SELECT value FROM workspace_config WHERE key = 'storage_quota_bytes'")
+        .fetch_optional(db).await?.and_then(|v| v.trim().parse::<f64>().ok()).map(|v| v as i64).filter(|v| *v > 0);
+    if let Some(cap) = cap {
+        if quota > cap {
+            return Err(ApiError::BadRequest(format!("The basket limit can't be more than the workspace storage ({:.0} GB).", cap as f64 / 1073741824.0)));
+        }
+    }
+    Ok(())
 }
 
 pub async fn patch_workspace(

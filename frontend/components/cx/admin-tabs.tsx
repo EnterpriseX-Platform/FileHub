@@ -370,7 +370,7 @@ export function AdminSettings() {
   if (!v) return err ? <Note kind="error">{err}</Note> : <div className="cx-table-scroll"><table className="cx-table"><tbody><SkeletonRows cols={2} rows={4} /></tbody></table></div>;
   const save = async () => {
     setErr(null);
-    const keys = ["brand_name", "workspace_display", "org_name", "office_viewer", "collabora_url", "fiscal_year_start_month", "fiscal_year_era", "portal_url", "portal_label", "access_help", "self_signup"];
+    const keys = ["brand_name", "workspace_display", "org_name", "office_viewer", "collabora_url", "fiscal_year_start_month", "fiscal_year_era", "portal_url", "portal_label", "access_help", "self_signup", "storage_quota_bytes", "storage_alert_percent"];
     const values = Object.fromEntries(keys.filter((k) => (v[k] ?? "") !== (saved.current[k] ?? "")).map((k) => [k, v[k] ?? ""]));
     if (Object.keys(values).length === 0) { toast({ text: "Settings saved." }); return; }
     try { const x = await api<Record<string, string>>("/workspace", { method: "PATCH", json: { values } }); saved.current = x; setV((o) => ({ ...x, ...(o ?? {}) })); toast({ text: "Settings saved." }); }
@@ -409,8 +409,39 @@ export function AdminSettings() {
           options={["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].map((m, i) => ({ value: String(i), label: m }))} />
         <Dropdown label="Year shown as" value={v.fiscal_year_era ?? "CE"} onChange={set("fiscal_year_era")} options={[{ value: "CE", label: "2026 (CE)" }, { value: "BE", label: "2569 (BE)" }]} />
       </div>
+      <div style={{ fontWeight: 600 }}>Storage</div>
+      <div className="cx-form-grid">
+        <TextField label="Workspace storage (GB)" inputMode="decimal" placeholder="No limit"
+          value={v.storage_quota_bytes && Number(v.storage_quota_bytes) > 0 ? String(Number((Number(v.storage_quota_bytes) / 1073741824).toFixed(3))) : ""}
+          onChange={(e) => { const g = e.target.value.replace(/[^\d.]/g, ""); set("storage_quota_bytes")(g ? String(Math.round(Number(g) * 1073741824)) : "0"); }} />
+        <TextField label="Alert admins when free space is below (%)" inputMode="numeric" placeholder="20"
+          value={v.storage_alert_percent ?? ""} onChange={(e) => set("storage_alert_percent")(e.target.value.replace(/\D/g, "").slice(0, 2))} />
+      </div>
+      <StorageNow />
       {err && <Note kind="error">{err}</Note>}
       <div><Btn kind="primary" onClick={save}>Save settings</Btn></div>
+    </div>
+  );
+}
+
+/// Space used against the workspace storage and the disk under it; Check now notifies admins when low.
+function StorageNow() {
+  const toast = useToast();
+  type S = { alert_percent: number; used_bytes: number; workspace_limit_bytes: number; workspace_free_percent: number | null; disk_total_bytes: number; disk_free_bytes: number; disk_free_percent: number | null; low: boolean; admins_notified: number };
+  const [s, setS] = React.useState<S | null>(null);
+  const load = React.useCallback(() => { api<S>("/admin/storage").then(setS).catch(() => setS(null)); }, []);
+  React.useEffect(() => { load(); }, [load]);
+  if (!s) return null;
+  return (
+    <div className="cx-form-grid">
+      <div className="cx-field"><span className="cx-label">Used</span>
+        <span className="cx-num">{bytes(s.used_bytes)}{s.workspace_limit_bytes > 0 ? ` of ${bytes(s.workspace_limit_bytes)} · ${s.workspace_free_percent}% free` : ""}</span></div>
+      <div className="cx-field"><span className="cx-label">Disk</span>
+        <span className="cx-num">{s.disk_total_bytes > 0 ? `${bytes(s.disk_free_bytes)} free of ${bytes(s.disk_total_bytes)} · ${s.disk_free_percent}%` : "—"}{s.low ? " · low" : ""}</span></div>
+      <div><Btn kind="tertiary" md onClick={async () => {
+        try { const r = await api<S>("/admin/storage/check", { method: "POST" }); setS(r); toast({ text: r.low ? `Storage is low · ${r.admins_notified} admins notified.` : "Storage is fine." }); }
+        catch (e) { toast({ text: (e as Error).message, error: true }); }
+      }}>Check now</Btn></div>
     </div>
   );
 }

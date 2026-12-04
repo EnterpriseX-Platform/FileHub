@@ -123,7 +123,7 @@ export type DlEntry = { item: DlItem; label: string; files: number };
 // ── Formatting ────────────────────────────────────────────────────────────
 const GB = 1024 ** 3;
 /// Bytes → whole GB as a form value ("" for none).
-export const toGbField = (n: number | null | undefined) => (n ? String(Math.round(n / GB)) : "");
+export const toGbField = (n: number | null | undefined) => (n ? String(Number((n / GB).toFixed(3))) : "");
 /// A GB form value → bytes (0 = no limit).
 export const fromGbField = (v: string) => (v.trim() ? Math.round(Number(v) * GB) : 0);
 

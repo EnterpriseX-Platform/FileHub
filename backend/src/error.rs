@@ -11,6 +11,9 @@ pub enum ApiError {
     BadRequest(String),
     #[error("unauthorized")]
     Unauthorized,
+    /// 401 with the reason (e.g. a connector that's turned off).
+    #[error("unauthorized: {0}")]
+    UnauthorizedMsg(String),
     #[error("forbidden")]
     Forbidden,
     /// The file's status locks its content (no new version, no rename).
@@ -46,6 +49,7 @@ impl IntoResponse for ApiError {
             ApiError::NotFound          => (StatusCode::NOT_FOUND,           "This item doesn't exist or you don't have access to it.".to_string()),
             ApiError::BadRequest(m)     => (StatusCode::BAD_REQUEST,         m.clone()),
             ApiError::Unauthorized      => (StatusCode::UNAUTHORIZED,        "Your session has ended. Sign in again.".to_string()),
+            ApiError::UnauthorizedMsg(m) => (StatusCode::UNAUTHORIZED,       m.clone()),
             ApiError::Forbidden         => (StatusCode::FORBIDDEN,           "You don't have access to do this.".to_string()),
             ApiError::Denied(m)         => (StatusCode::FORBIDDEN,           m.clone()),
             ApiError::PayloadTooLarge(m)=> (StatusCode::PAYLOAD_TOO_LARGE,   m.clone()),
@@ -95,6 +99,7 @@ impl ApiError {
             ApiError::NotFound => "not_found",
             ApiError::BadRequest(_) => "bad_request",
             ApiError::Unauthorized => "unauthorized",
+            ApiError::UnauthorizedMsg(_) => "unauthorized",
             ApiError::Forbidden | ApiError::Denied(_) => "forbidden",
             ApiError::PayloadTooLarge(_) => "too_large",
             ApiError::TooManyRequests(_) => "rate_limited",
