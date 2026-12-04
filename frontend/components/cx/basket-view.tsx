@@ -171,7 +171,7 @@ export function BasketView({ basketId }: { basketId: string }) {
   const isDrive = basket?.system_type === "personal";
   const basketLabel = isDrive ? "My Drive" : basket?.name ?? "";
   const rawTab = (sp.get("tab") ?? "files") as PageTab;
-  const tab: PageTab = here ? "files" : rawTab === "settings" && !(canManage && !isDrive) ? "files" : (["files", "access", "activity", "settings"].includes(rawTab) ? rawTab : "files");
+  const tab: PageTab = here ? "files" : rawTab === "settings" && !(canManage && !isDrive) ? "files" : (["files", "dynamic", "access", "activity", "settings"].includes(rawTab) ? rawTab : "files");
 
   const go = (params: Record<string, string | null>) => {
     const p = new URLSearchParams(sp.toString());
@@ -305,7 +305,7 @@ export function BasketView({ basketId }: { basketId: string }) {
       {crumbs}
       <div className="cx-ph">
         <div className="cx-ph-main">
-          {!here && basket && <BasketMark b={basket} square size={48}>{isDrive ? <I.user size={20} /> : <I.folder size={20} />}</BasketMark>}
+          {!here && basket && <BasketMark b={{ ...basket, ...(nav.baskets.find((x) => x.id === basketId) ?? {}) }} square size={48}>{isDrive ? <I.user size={20} /> : <I.folder size={20} />}</BasketMark>}
           <div style={{ minWidth: 0 }}>
             <h1 className="cx-title">{here?.name ?? (basketLabel || " ")}
               {!here && basket && !isDrive && (

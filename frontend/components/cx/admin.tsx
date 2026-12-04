@@ -376,12 +376,15 @@ function General({ basket, isAdmin, onSaved }: { basket: Basket; isAdmin: boolea
   const [tone, setTone] = React.useState(basket.tone ?? "purple");
   const [gb, setGb] = React.useState(toGbField(basket.quota_bytes));
   const [live, setLive] = React.useState(basket.status === "live");
+  // Icon: previewed here, saved with Save changes (null = back to the color).
+  const [icon, setIcon] = React.useState<string | null>(basket.icon ?? null);
   const [err, setErr] = React.useState<string | null>(null);
   const [del, setDel] = React.useState(false);
-  const changed = name !== basket.name || about !== (basket.description ?? "") || tone !== (basket.tone ?? "purple") || gb !== toGbField(basket.quota_bytes) || live !== (basket.status === "live");
+  const changed = name !== basket.name || about !== (basket.description ?? "") || tone !== (basket.tone ?? "purple") || gb !== toGbField(basket.quota_bytes) || live !== (basket.status === "live") || icon !== (basket.icon ?? null);
   const save = async () => {
     setErr(null);
     try {
+      if (icon !== (basket.icon ?? null)) await api(`/baskets/${encodeURIComponent(basket.id)}/icon`, { method: "PUT", json: { icon } });
       await api(`/systems/${basket.id}`, { method: "PATCH", json: { name: name.trim(), description: about, tone, quota_bytes: fromGbField(gb), status: live ? "live" : "paused" } });
       toast({ text: "Basket saved." }); onSaved();
     } catch (e) { setErr((e as Error).message); }
@@ -398,7 +401,7 @@ function General({ basket, isAdmin, onSaved }: { basket: Basket; isAdmin: boolea
             <TextField label="Limit (GB)" inputMode="numeric" placeholder="Workspace limit" value={gb} disabled={!isAdmin} onChange={(e) => setGb(e.target.value.replace(/[^\d.]/g, ""))} />
           </div>
           <div className="cx-field"><span className="cx-label">Color</span><Swatches value={tone} onChange={isAdmin ? setTone : () => {}} /></div>
-          <BasketIcon basket={basket} canEdit={isAdmin} tone={tone} onSaved={onSaved} />
+          <BasketIcon canEdit={isAdmin} tone={tone} icon={icon} onChange={setIcon} />
         </div>
         <Opt title="Accepting files"><Toggle label="Accepting files" on={live} disabled={!isAdmin} onChange={setLive} /></Opt>
       </div>
@@ -415,17 +418,12 @@ function General({ basket, isAdmin, onSaved }: { basket: Basket; isAdmin: boolea
   );
 }
 
-/// Basket icon: PNG or JPG up to 1 MB, scaled down (square, aspect kept) before saving; Remove goes back to the color.
-function BasketIcon({ basket, canEdit, tone, onSaved }: { basket: Basket; canEdit: boolean; tone: string; onSaved: () => void }) {
+/// Basket icon: PNG or JPG up to 1 MB, scaled down (square, aspect kept) and shown as a
+/// preview; it is saved with the form's Save changes. Remove goes back to the color.
+function BasketIcon({ canEdit, tone, icon, onChange }: { canEdit: boolean; tone: string; icon: string | null; onChange: (v: string | null) => void }) {
   const toast = useToast();
-  const [icon, setIcon] = React.useState<string | null>(basket.icon ?? null);
   const [over, setOver] = React.useState(false);
   const input = React.useRef<HTMLInputElement>(null);
-  React.useEffect(() => { setIcon(basket.icon ?? null); }, [basket.icon]);
-  const put = async (v: string | null) => {
-    try { await api(`/baskets/${encodeURIComponent(basket.id)}/icon`, { method: "PUT", json: { icon: v } }); setIcon(v); toast({ text: v ? "Basket icon saved." : "Basket icon removed." }); onSaved(); }
-    catch (e) { toast({ text: (e as Error).message, error: true }); }
-  };
   const take = (f: File | undefined) => {
     if (!f) return;
     if (!/^image\/(png|jpeg)$/.test(f.type)) { toast({ text: "The icon must be a PNG or JPG image.", error: true }); return; }
@@ -440,26 +438,26 @@ function BasketIcon({ basket, canEdit, tone, onSaved }: { basket: Basket; canEdi
       if (!g) { URL.revokeObjectURL(url); return; }
       g.drawImage(img, (max - w) / 2, (max - h) / 2, w, h);
       URL.revokeObjectURL(url);
-      void put(c.toDataURL("image/png"));
+      onChange(c.toDataURL("image/png"));
     };
     img.onerror = () => { URL.revokeObjectURL(url); toast({ text: "That file isn't an image FileHub can read.", error: true }); };
     img.src = url;
   };
   return (
     <div className="cx-field"><span className="cx-label">Icon</span>
-      <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+      <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
         <BasketMark b={{ tone, icon }} square size={48}><I.folder size={20} /></BasketMark>
         {canEdit && (
-          <div className="cx-drop" data-over={over} role="button" tabIndex={0} style={{ flex: 1, padding: "10px 12px" }}
+          <div className="cx-drop" data-over={over} role="button" tabIndex={0} style={{ flex: 1, minWidth: 200, padding: "10px 12px" }}
             onClick={() => input.current?.click()}
             onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.current?.click(); } }}
             onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
             onDrop={(e) => { e.preventDefault(); setOver(false); take(e.dataTransfer.files[0]); }}>
             <span>Drag an image here, or <b>choose an image</b> · PNG, JPG up to 1 MB</span>
-            <input ref={input} type="file" accept="image/png,image/jpeg" hidden onChange={(e) => { take(e.target.files?.[0]); e.target.value = ""; }} />
+            <input ref={input} type="file" accept="image/png,image/jpeg" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; take(f); }} />
           </div>
         )}
-        {canEdit && icon && <Btn kind="danger-ghost" md onClick={() => put(null)}>Remove icon</Btn>}
+        {canEdit && icon && <Btn kind="danger-ghost" md onClick={() => onChange(null)}>Remove icon</Btn>}
       </div>
     </div>
   );

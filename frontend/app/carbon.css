@@ -311,7 +311,7 @@ html.dark {
 .cx-dropping { outline: 2px solid var(--cx-interactive); outline-offset: -2px; }
 
 /* Tabs (Carbon line tabs) */
-.cx-tabs { display: flex; border-bottom: 1px solid var(--cx-border-subtle); overflow-x: auto; overflow-y: hidden; flex: none; scrollbar-width: none; -ms-overflow-style: none; }
+.cx-tabs { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--cx-border-subtle); overflow: visible; flex: none; }
 /* Tab bars never show the browser's scroll bars; a bar too narrow for its tabs still scrolls sideways (wheel, touch, keyboard). */
 .cx-tabs::-webkit-scrollbar { display: none; }
 .cx-tab { height: 32px; padding: 0 12px; border: 0; border-bottom: 2px solid var(--cx-border-subtle); background: transparent; cursor: pointer; color: var(--cx-text-secondary); font-size: 12px; white-space: nowrap; margin-bottom: -1px; }
@@ -481,7 +481,7 @@ html.dark {
 .cx-admin-body { min-width: 0; }
 @media (max-width: 1055px) {
   .cx-admin { grid-template-columns: 1fr; gap: 12px; }
-  .cx-admin-nav { flex-direction: row; overflow-x: auto; border-left: 0; border-bottom: 1px solid var(--cx-border-subtle); position: static; }
+  .cx-admin-nav { flex-direction: row; flex-wrap: wrap; overflow: visible; border-left: 0; border-bottom: 1px solid var(--cx-border-subtle); position: static; }
   .cx-admin-nav-item { border-left: 0; border-bottom: 3px solid transparent; margin: 0 0 -1px; white-space: nowrap; }
   .cx-admin-nav-item[aria-current="page"] { border-bottom-color: var(--cx-interactive); background: transparent; }
 }
@@ -971,7 +971,7 @@ html.dark .cx-ftile > span { color: #161616; }
 .cx-tpl span { font-size: 12px; color: var(--cx-text-helper); }
 .cx-mono { font-family: var(--cx-mono); }
 
-@media (max-width: 1055px) { .cx-sideset { grid-template-columns: minmax(0, 1fr); } .cx-setnav { flex-direction: row; overflow-x: auto; } .cx-setnav button { white-space: nowrap; } }
+@media (max-width: 1055px) { .cx-sideset { grid-template-columns: minmax(0, 1fr); } .cx-setnav { flex-direction: row; flex-wrap: wrap; overflow: visible; } .cx-setnav button { white-space: nowrap; } }
 @media (max-width: 900px) { .cx-explorer.cx-has-tree { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 767px) {
   .cx-page { padding: 16px; }
@@ -1031,3 +1031,5 @@ html.dark .cx-ftile > span { color: #161616; }
 .cx-linkbtn:hover { text-decoration: underline; }
 .cx-row-link { cursor: pointer; }
 .cx-row-link:hover td { background: var(--cx-layer-hover, var(--cx-layer-2)); }
+
+/* Tab bars and section menus wrap onto a second line instead of scrolling: every tab stays visible, no scroll bars. */
