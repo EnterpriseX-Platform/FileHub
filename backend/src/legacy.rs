@@ -457,6 +457,18 @@ async fn upload(
         // Not mapped to a source system yet: keep where it came from, so an admin can map it.
         if let Some(app) = crate::connectors::referer_app(&headers) { extra.push(format!("from:{app}")); }
     }
+    if placed.is_none() {
+        // Outside the layout the fiscal year and agency sent are still kept as
+        // tags (and the agency as org_id), as uploads through the web get them,
+        // so dynamic folders can group these files.
+        if let Some(y) = hint.fiscal_year.filter(|y| (2000..=3000).contains(y)) { extra.push(format!("fy:{y}")); }
+        if let Some(c) = hint.org_code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            if let Some(o) = crate::layout::org_by_code(&s.db, c).await? {
+                extra.push(format!("org:{}", o.code));
+                org_id = Some(o.id);
+            }
+        }
+    }
     if let Some(p) = &placed {
         system_id = Some(p.system_id.clone());
         folder_id = Some(p.folder_id.clone());

@@ -115,10 +115,23 @@ pub fn current_year(st: &Settings) -> i32 {
     y + st.year_offset
 }
 
-async fn source_for(db: &PgPool, sys: &str, h: &Hint) -> ApiResult<Option<Source>> {
+/// A source system code that is not registered in the basket's layout yet but
+/// was sent by a caller targeting that basket: filed in the main group under a
+/// folder of its own name, like a registered one. Only plain codes qualify.
+pub fn unregistered_source(code: &str) -> Option<Source> {
+    let c = code.trim();
+    let ok = !c.is_empty() && c.len() <= 32 && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+    ok.then(|| Source { code: c.to_uppercase(), folder_name: c.to_uppercase(), grp: "main".into(), keep_versions: false })
+}
+
+/// The source system of a file in basket `sys`. `own` = the basket the caller
+/// targets (its connector's basket, or the one its page maps to): there an
+/// unregistered systemCode still files through the layout.
+async fn source_for(db: &PgPool, sys: &str, h: &Hint, own: bool) -> ApiResult<Option<Source>> {
     if let Some(code) = h.source_code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        return Ok(sqlx::query_as("SELECT code, folder_name, grp, keep_versions FROM layout_sources WHERE system_id = $1 AND upper(code) = upper($2)")
-            .bind(sys).bind(code).fetch_optional(db).await?);
+        let known: Option<Source> = sqlx::query_as("SELECT code, folder_name, grp, keep_versions FROM layout_sources WHERE system_id = $1 AND upper(code) = upper($2)")
+            .bind(sys).bind(code).fetch_optional(db).await?;
+        return Ok(known.or_else(|| if own { unregistered_source(code) } else { None }));
     }
     let referer = h.referer.as_deref().unwrap_or("").to_lowercase();
     if referer.is_empty() { return Ok(None); }
@@ -133,7 +146,7 @@ async fn source_for(db: &PgPool, sys: &str, h: &Hint) -> ApiResult<Option<Source
         .bind(sys).bind(code).fetch_optional(db).await?)
 }
 
-async fn org_by_code(db: &PgPool, code: &str) -> ApiResult<Option<Org>> {
+pub(crate) async fn org_by_code(db: &PgPool, code: &str) -> ApiResult<Option<Org>> {
     Ok(sqlx::query_as("SELECT id, code, name, parent_id FROM orgs WHERE code = $1 AND status = 'Active'")
         .bind(code.trim()).fetch_optional(db).await?)
 }
@@ -241,7 +254,8 @@ pub async fn place_in(db: &PgPool, h: &Hint, uploader: Option<&User>, prefer: Op
     let mut all = all_settings(db).await;
     if let Some(p) = prefer { all.sort_by_key(|st| st.system_id != p); }
     for st in all {
-        if let Some(src) = source_for(db, &st.system_id, h).await? { return place_with(db, h, uploader, st, src).await; }
+        let own = prefer == Some(st.system_id.as_str());
+        if let Some(src) = source_for(db, &st.system_id, h, own).await? { return place_with(db, h, uploader, st, src).await; }
     }
     Ok(None)
 }
@@ -252,7 +266,8 @@ pub async fn target_basket(db: &PgPool, h: &Hint, prefer: Option<&str>) -> ApiRe
     let mut all = all_settings(db).await;
     if let Some(p) = prefer { all.sort_by_key(|st| st.system_id != p); }
     for st in all {
-        if source_for(db, &st.system_id, h).await?.is_some() { return Ok(Some(st.system_id)); }
+        let own = prefer == Some(st.system_id.as_str());
+        if source_for(db, &st.system_id, h, own).await?.is_some() { return Ok(Some(st.system_id)); }
     }
     Ok(None)
 }
@@ -628,6 +643,15 @@ mod tests {
     fn hint_without_org_or_source_is_empty() {
         assert!(Hint::default().is_empty());
         assert!(!Hint { source_code: Some("X".into()), ..Default::default() }.is_empty());
+    }
+
+    #[test]
+    fn unregistered_source_files_in_main_group() {
+        let s = unregistered_source(" rtneb ").unwrap();
+        assert_eq!((s.code.as_str(), s.folder_name.as_str(), s.grp.as_str()), ("RTNEB", "RTNEB", "main"));
+        assert!(unregistered_source("").is_none());
+        assert!(unregistered_source("a/b").is_none());
+        assert!(unregistered_source(&"x".repeat(33)).is_none());
     }
 
     #[test]
