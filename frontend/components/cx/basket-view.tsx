@@ -223,8 +223,9 @@ export function BasketView({ basketId }: { basketId: string }) {
         } : undefined });
         setSel([]); if (fileParam && fileIds.includes(fileParam)) go({ file: null }); refresh(); nav.reload();
       }} />);
+  const [aclVer, setAclVer] = React.useState(0);
   const doShare = (rtype: "file" | "folder" | "basket", rid: string, name: string) =>
-    setModal(<ShareModal rtype={rtype} rid={rid} name={name} publicLinks={settings?.policy.public_links ?? undefined} onClose={() => { setModal(null); refresh(); }} />);
+    setModal(<ShareModal rtype={rtype} rid={rid} name={name} publicLinks={settings?.policy.public_links ?? undefined} onClose={() => { setModal(null); refresh(); setAclVer((v) => v + 1); }} />);
   const doUpload = (initial?: File[]) => setModal(
     <UploadModal basket={basketId} folder={folderId} folderLabel={placeLabel} settings={settings} initialFiles={initial}
       onClose={() => setModal(null)} onDone={() => { refresh(); nav.reload(); }} />);
@@ -344,7 +345,7 @@ export function BasketView({ basketId }: { basketId: string }) {
         </div>
       )}
 
-      {tab === "access" && basket && <BasketAccess basket={basket} canManage={canManage} onManage={() => doShare("basket", basketId, basket.name)} />}
+      {tab === "access" && basket && <BasketAccess basket={basket} version={aclVer} canManage={canManage} onManage={() => doShare("basket", basketId, basket.name)} />}
       {tab === "activity" && basket && <BasketActivity basketId={basketId} />}
       {tab === "dynamic" && basket && <DynamicView basketId={basketId}
         levelLabel={(k) => DYN_BUILT_IN.find((b) => b.value === k)?.label ?? settings?.fields.find((f) => f.key === k)?.label ?? k} />}

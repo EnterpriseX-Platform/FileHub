@@ -23,7 +23,7 @@ function principalIcon(principal: string, label: string) {
 
 /// Basket → Access: who can open it (who · level · expires · added by),
 /// public links of its files and its upload links.
-export function BasketAccess({ basket, canManage, onManage }: { basket: Basket; canManage: boolean; onManage: () => void }) {
+export function BasketAccess({ basket, canManage, onManage, version = 0 }: { basket: Basket; canManage: boolean; onManage: () => void; version?: number }) {
   const toast = useToast();
   const [acl, setAcl] = React.useState<AclResponse | null>(null);
   const [err, setErr] = React.useState<string | null>(null);
@@ -34,7 +34,8 @@ export function BasketAccess({ basket, canManage, onManage }: { basket: Basket; 
     if (canManage) api<PubLink[]>(`/baskets/${basket.id}/share-links`).then(setLinks).catch(() => setLinks([]));
     loadSettings(basket.id).then(setSettings);
   }, [basket.id, canManage]);
-  React.useEffect(() => { load(); }, [load]);
+  // Reload after the share dialog closes, so a grant just saved shows at once.
+  React.useEffect(() => { load(); }, [load, version]);
 
   const rows = [...(acl?.entries ?? []), ...(acl?.inherited ?? [])];
   const url = (t: string) => `${window.location.origin}${BASE_PATH}/s/${t}`;
