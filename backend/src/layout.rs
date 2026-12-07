@@ -176,6 +176,11 @@ async fn ensure(db: &PgPool, sys: &str, key: &str, parent: Option<&str>, name: &
         if cur != name { sqlx::query("UPDATE folders SET name = $2 WHERE id = $1").bind(&id).bind(name).execute(db).await?; }
         return Ok(id);
     }
+    // The folder remembered for this path was deleted (e.g. someone removed a test
+    // folder): forget it, or the insert below would lose to the stale row and hand
+    // back the deleted folder (files refused, or filed under a folder nobody sees).
+    sqlx::query("DELETE FROM layout_folders l USING folders f WHERE l.system_id = $1 AND l.path_key = $2 AND f.id = l.folder_id AND f.deleted_at IS NOT NULL")
+        .bind(sys).bind(key).execute(db).await?;
     let id = crate::new_id();
     let mut tx = db.begin().await?;
     sqlx::query("INSERT INTO folders (id, system_id, org_id, parent_id, name, owner, encrypted, inherit) VALUES ($1,$2,$3,$4,$5,'FileHub',true,$6)")
@@ -187,7 +192,8 @@ async fn ensure(db: &PgPool, sys: &str, key: &str, parent: Option<&str>, name: &
         .bind(sys).bind(key).bind(&id).execute(&mut *tx).await?.rows_affected() == 1;
     if won { tx.commit().await?; return Ok(id); }
     tx.rollback().await?;
-    Ok(sqlx::query_scalar("SELECT folder_id FROM layout_folders WHERE system_id = $1 AND path_key = $2").bind(sys).bind(key).fetch_one(db).await?)
+    Ok(sqlx::query_scalar("SELECT l.folder_id FROM layout_folders l JOIN folders f ON f.id = l.folder_id WHERE l.system_id = $1 AND l.path_key = $2 AND f.deleted_at IS NULL")
+        .bind(sys).bind(key).fetch_one(db).await?)
 }
 
 /// A folder made by a basket's folder rule: inherits access, made once per path.
