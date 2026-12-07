@@ -533,8 +533,22 @@ pub fn sanitize_filename(input: &str) -> String {
             prev_us = false;
         }
     }
-    // Trim by character count to ~200 chars so we don't split a UTF-8 codepoint.
-    let trimmed: String = collapsed.chars().take(200).collect();
+    // The limit is 255 *bytes* per path segment and the stored name gets a
+    // 25-byte "<id>-" prefix, so cap at 200 bytes (Thai is 3 bytes a char),
+    // keeping the extension and never splitting a codepoint.
+    const MAX: usize = 200;
+    let trimmed = if collapsed.len() <= MAX {
+        collapsed
+    } else {
+        let ext = match collapsed.rfind('.') {
+            Some(i) if collapsed.len() - i <= 16 && i > 0 => &collapsed[i..],
+            _ => "",
+        };
+        let stem = &collapsed[..collapsed.len() - ext.len()];
+        let mut cut = MAX - ext.len();
+        while !stem.is_char_boundary(cut) { cut -= 1; }
+        format!("{}{}", &stem[..cut], ext)
+    };
     if trimmed.is_empty() { "upload".to_string() } else { trimmed }
 }
 
@@ -3012,6 +3026,14 @@ pub async fn swagger_ui() -> axum::response::Html<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_caps_bytes_keeps_ext() {
+        let n = format!("BPN07-01-RPT01 {}.xlsx", "รายงานสรุปผลประมาณการ".repeat(10));
+        let s = sanitize_filename(&n);
+        assert!(s.len() <= 200 && s.ends_with(".xlsx"));
+        assert_eq!(sanitize_filename("a.pdf"), "a.pdf");
+    }
 
     // Silence the unused-import warning for tests-only context.
     use crate::auth as _;
