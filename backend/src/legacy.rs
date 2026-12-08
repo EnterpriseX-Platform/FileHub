@@ -407,6 +407,7 @@ async fn upload(
     let page_bound: Option<String> = if bound.is_none() && !headers.contains_key("x-filehub-system") {
         crate::connectors::system_for_referer(&s.db, &headers).await
     } else { None };
+    let page_bound_sys = page_bound.clone();
     let bound_for_layout = bound.clone().or(page_bound);
     // A bound connector's files follow the layout only when it's its own basket's layout.
     let layout_ok = match &bound_for_layout {
@@ -428,13 +429,19 @@ async fn upload(
         Ok(p) => p,
         Err(e) => { if let Some(st) = up.staged.take() { s.storage.discard(st).await; } return Err(e); }
     };
-    let legacy_parent = if placed.is_some() { up.parent_folder_id.take() } else { None };
+    let mut legacy_parent = if placed.is_some() { up.parent_folder_id.take() } else { None };
 
     let (folder_id, folder_system) = match up.parent_folder_id.as_deref() {
         Some(v) => match ensure_legacy_folder(&s, v, &user, wanted.as_deref()).await {
             Ok((_, sys)) if bound.as_deref().map(|b| b != sys).unwrap_or(false) => {
                 if let Some(st) = up.staged.take() { s.storage.discard(st).await; }
                 return Err(ApiError::Denied("This connector files into its own basket only; parentFolderId is in another basket.".into()));
+            }
+            // The page's connector points at another basket: its basket wins; the
+            // caller's folder id is kept as a tag so parentFolderId listing still works.
+            Ok((_, sys)) if bound.is_none() && page_bound_sys.as_deref().map(|b| b != sys).unwrap_or(false) => {
+                legacy_parent = Some(v.to_string());
+                (None, None)
             }
             Ok((f, sys)) => (Some(f), Some(sys)),
             Err(e) => { if let Some(st) = up.staged.take() { s.storage.discard(st).await; } return Err(e); }
