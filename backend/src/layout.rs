@@ -131,8 +131,17 @@ async fn source_for(db: &PgPool, sys: &str, h: &Hint, own: bool) -> ApiResult<Op
     if let Some(code) = h.source_code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         let known: Option<Source> = sqlx::query_as("SELECT code, folder_name, grp, keep_versions FROM layout_sources WHERE system_id = $1 AND upper(code) = upper($2)")
             .bind(sys).bind(code).fetch_optional(db).await?;
-        return Ok(known.or_else(|| if own { unregistered_source(code) } else { None }));
+        if known.is_some() { return Ok(known); }
+        // A code this basket doesn't list (e.g. a shared code another basket owns):
+        // the uploading page's own row in this basket decides, else the code as sent.
+        if let Some(by_page) = source_by_page(db, sys, h).await? { return Ok(Some(by_page)); }
+        return Ok(if own { unregistered_source(code) } else { None });
     }
+    source_by_page(db, sys, h).await
+}
+
+/// The source row of basket `sys` whose page paths match the uploading page.
+async fn source_by_page(db: &PgPool, sys: &str, h: &Hint) -> ApiResult<Option<Source>> {
     let referer = h.referer.as_deref().unwrap_or("").to_lowercase();
     if referer.is_empty() { return Ok(None); }
     let rows: Vec<(String, String)> = sqlx::query_as(
