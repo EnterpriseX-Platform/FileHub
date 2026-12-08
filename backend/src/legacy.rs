@@ -389,8 +389,18 @@ async fn upload(
     // the source comes from the uploading page). Callers that send their own
     // folder and no hints keep the old behaviour.
     let hdr = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    // No agency sent (the page's user profile had none): use the agency this same
+    // person's earlier uploads carried, so the file isn't left as "Unassigned".
+    let mut org_sent = up.org_code.clone().or_else(|| hdr("x-filehub-org")).filter(|v| !v.trim().is_empty());
+    if org_sent.is_none() {
+        if let Some(u) = up.source_user.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            org_sent = sqlx::query_scalar(
+                "SELECT org_code FROM file_origin WHERE lower(source_user) = lower($1) AND coalesce(trim(org_code), '') <> '' ORDER BY created_at DESC LIMIT 1",
+            ).bind(u).fetch_optional(&s.db).await?;
+        }
+    }
     let hint = crate::layout::Hint {
-        org_code: up.org_code.clone().or_else(|| hdr("x-filehub-org")),
+        org_code: org_sent,
         source_code: up.source_code.clone().or_else(|| hdr("x-filehub-source")),
         fiscal_year: up.fiscal_year.clone().or_else(|| hdr("x-filehub-fiscal-year")).and_then(|v| v.trim().parse().ok()),
         stage_code: up.stage_code.clone().or_else(|| hdr("x-filehub-stage")),
