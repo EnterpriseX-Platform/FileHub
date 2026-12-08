@@ -401,8 +401,20 @@ async fn upload(
     // file goes into the fiscal-year layout — also when the caller names its own
     // folder: that folder id is kept on the file (tag legacy-folder:<id>) so
     // getFiles?parentFolderId=<id> still lists it.
+    // The connector matched by the uploading page (no token) also decides the
+    // basket: when an admin points it at a basket other than the one whose
+    // layout claims this page/source, the connector's basket wins.
+    let page_bound: Option<String> = if bound.is_none() && !headers.contains_key("x-filehub-system") {
+        crate::connectors::system_for_referer(&s.db, &headers).await
+    } else { None };
+    let bound_for_layout = bound.clone().or(page_bound);
+    // A bound connector's files follow the layout only when it's its own basket's layout.
+    let layout_ok = match &bound_for_layout {
+        Some(b) => crate::layout::target_basket(&s.db, &hint, Some(b)).await?.as_deref() == Some(b.as_str()),
+        None => true,
+    };
     // Check the basket's fields first, so a refused file leaves no layout folders behind.
-    let early_sys = match crate::layout::target_basket(&s.db, &hint, wanted.as_deref()).await? {
+    let early_sys = match if layout_ok { crate::layout::target_basket(&s.db, &hint, wanted.as_deref()).await? } else { None } {
         Some(t) => Some(t),
         None => wanted.clone(),
     };
@@ -412,11 +424,6 @@ async fn upload(
         let checked = match fv { Ok(v) => crate::basket::validate_fields(&s.db, sys, &v, true).await.map(|_| ()), Err(e) => Err(e) };
         if let Err(e) = checked { if let Some(st) = up.staged.take() { s.storage.discard(st).await; } return Err(e); }
     }
-    // A bound connector's files follow the layout only when it's its own basket's layout.
-    let layout_ok = match &bound {
-        Some(b) => crate::layout::target_basket(&s.db, &hint, Some(b)).await?.as_deref() == Some(b.as_str()),
-        None => true,
-    };
     let placed = match if layout_ok { crate::layout::place_in(&s.db, &hint, Some(&user), wanted.as_deref()).await } else { Ok(None) } {
         Ok(p) => p,
         Err(e) => { if let Some(st) = up.staged.take() { s.storage.discard(st).await; } return Err(e); }
