@@ -98,7 +98,7 @@ async fn run_inner(state: &AppState) -> anyhow::Result<RotationStats> {
     // We pull the file index in a single SELECT so the merge loop stays simple.
     // Live + trashed rows are processed differently (archive vs hard-delete).
     let files: Vec<FileMin> = sqlx::query_as(
-        "SELECT id, system_id, org_id, created_by, created_at, deleted_at FROM files"
+        "SELECT id, system_id, org_id, created_by, created_at, deleted_at, name, file_type FROM files"
     ).fetch_all(&state.db).await?;
 
     for f in files {
@@ -106,7 +106,9 @@ async fn run_inner(state: &AppState) -> anyhow::Result<RotationStats> {
 
         // (1) version pruning applies regardless of archive state.
         if eff.keep_last_n_versions > 0 {
-            stats.versions_pruned += prune_versions(state, f.id, eff.keep_last_n_versions).await?;
+            let n = prune_versions(state, f.id, eff.keep_last_n_versions).await?;
+            if n > 0 { log_system(state, &format!("removed {n} old version(s) (rotation)"), &f, Some(f.id)).await; }
+            stats.versions_pruned += n;
         }
 
         if f.deleted_at.is_none() {
@@ -117,6 +119,7 @@ async fn run_inner(state: &AppState) -> anyhow::Result<RotationStats> {
                     // A locked file stays where it is (object lock / legal hold).
                     let moved = sqlx::query(&format!("UPDATE files SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL AND NOT {}", crate::objectlock::LOCKED_NOW))
                         .bind(f.id).execute(&state.db).await?.rows_affected();
+                    if moved > 0 { log_system(state, "sent to trash (rotation)", &f, Some(f.id)).await; }
                     stats.files_archived += moved as i32;
                 }
             }
@@ -126,7 +129,9 @@ async fn run_inner(state: &AppState) -> anyhow::Result<RotationStats> {
             if eff.delete_after_days > 0 {
                 let cutoff = Utc::now() - chrono::Duration::days(eff.delete_after_days as i64);
                 if f.deleted_at.unwrap() < cutoff {
-                    if hard_delete_file(state, f.id, cutoff).await.is_ok() {
+                    if let Ok(true) = hard_delete_file(state, f.id, cutoff).await {
+                        // The file row is gone, so the entry keeps no file link; name and basket stay.
+                        log_system(state, "deleted for good (rotation)", &f, None).await;
                         stats.files_hard_deleted += 1;
                     }
                 }
@@ -182,6 +187,8 @@ struct FileMin {
     created_by:  Option<String>,
     created_at:  DateTime<Utc>,
     deleted_at:  Option<DateTime<Utc>>,
+    name:        String,
+    file_type:   String,
 }
 
 fn resolve(
@@ -250,7 +257,7 @@ async fn hard_delete_file(
     state: &AppState,
     file_id: Id,
     cutoff: DateTime<Utc>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let mut tx = state.db.begin().await?;
 
     // Recheck the soft-delete window inside the transaction so a concurrent
@@ -263,7 +270,7 @@ async fn hard_delete_file(
     .fetch_optional(&mut *tx).await?;
     let Some((main_key,)) = main else {
         tx.rollback().await.ok();
-        return Ok(());
+        return Ok(false);
     };
 
     let versions: Vec<(String,)> = sqlx::query_as(
@@ -289,7 +296,17 @@ async fn hard_delete_file(
     for (k,) in versions {
         let _ = state.storage.delete(&k).await;
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Activity-log entry for something the rotation job did on its own
+/// (no person did it), so deletions by the system can be traced later.
+async fn log_system(state: &AppState, action: &str, f: &FileMin, file: Option<Id>) {
+    let _ = sqlx::query(
+        r#"INSERT INTO activity (id, actor, actor_tone, action, target, target_type, file_id, system_id, created_at, actor_id)
+           VALUES ($1,'System (rotation)','slate',$2,$3,$4,$5,$6,now(),NULL)"#,
+    ).bind(crate::Id::new()).bind(action).bind(&f.name).bind(&f.file_type).bind(file).bind(&f.system_id)
+    .execute(&state.db).await;
 }
 
 /// Spawn a tokio task that runs the rotation engine every `interval`.  Cheap
@@ -337,7 +354,7 @@ mod tests {
         let ws = p("workspace", 5, 0, 30);
         let f  = FileMin {
             id: crate::Id::parse("x0").unwrap(), system_id: "sys_x".into(), org_id: None,
-            created_by: None, created_at: Utc::now(), deleted_at: None,
+            created_by: None, created_at: Utc::now(), deleted_at: None, name: String::new(), file_type: String::new(),
         };
         let e = resolve(&f, Some(&ws), &HashMap::new(), &HashMap::new(), &HashMap::new());
         assert_eq!(e.keep_last_n_versions, 5);
@@ -353,7 +370,7 @@ mod tests {
         let map: HashMap<String, &Policy> = [("usr_a".to_string(), &up)].into_iter().collect();
         let f = FileMin {
             id: crate::Id::parse("x0").unwrap(), system_id: "sys_x".into(), org_id: None,
-            created_by: Some("usr_a".into()), created_at: Utc::now(), deleted_at: None,
+            created_by: Some("usr_a".into()), created_at: Utc::now(), deleted_at: None, name: String::new(), file_type: String::new(),
         };
         let e = resolve(&f, Some(&ws), &HashMap::new(), &HashMap::new(), &map);
         // user shortens retention to 2
