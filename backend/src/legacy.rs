@@ -500,13 +500,17 @@ async fn upload(
         extra.extend(p.tags.iter().cloned());
     }
 
-    // A source system re-sending a file of the same name into its layout folder:
+    // A source system re-sending a file of the same name (and the same refNo, when one is sent) into its layout folder:
     // a new version of that file (the folder's Keep versions setting decides
     // whether the old one is kept), not a second file.
     if let Some(p) = &placed {
         let same: Option<crate::Id> = sqlx::query_scalar(
-            "SELECT id FROM files WHERE folder_id = $1 AND lower(name) = lower($2) AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1",
-        ).bind(&p.folder_id).bind(&name).fetch_optional(&s.db).await?;
+            "SELECT f.id FROM files f LEFT JOIN file_origin o ON o.file_id = f.id
+              WHERE f.folder_id = $1 AND lower(f.name) = lower($2) AND f.deleted_at IS NULL
+                AND ($3::text IS NULL OR o.ref_no = $3)
+              ORDER BY f.created_at DESC LIMIT 1",
+        ).bind(&p.folder_id).bind(&name).bind(up.ref_no.as_deref().map(str::trim).filter(|v| !v.is_empty()))
+         .fetch_optional(&s.db).await?;
         if let (Some(id), Some(st)) = (same, up.staged.take()) {
             let f = crate::handlers::commit_version(&s, &user, id, st, None, None, None).await?;
             append_tags(&s, &f, &extra).await?;
