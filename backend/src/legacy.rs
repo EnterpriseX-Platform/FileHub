@@ -500,6 +500,20 @@ async fn upload(
         extra.extend(p.tags.iter().cloned());
     }
 
+    // A source system re-sending a file of the same name into its layout folder:
+    // a new version of that file (the folder's Keep versions setting decides
+    // whether the old one is kept), not a second file.
+    if let Some(p) = &placed {
+        let same: Option<crate::Id> = sqlx::query_scalar(
+            "SELECT id FROM files WHERE folder_id = $1 AND lower(name) = lower($2) AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1",
+        ).bind(&p.folder_id).bind(&name).fetch_optional(&s.db).await?;
+        if let (Some(id), Some(st)) = (same, up.staged.take()) {
+            let f = crate::handlers::commit_version(&s, &user, id, st, None, None, None).await?;
+            append_tags(&s, &f, &extra).await?;
+            let f = find_file(&s, &f.id.to_string()).await?.unwrap_or(f);
+            return Ok(Json(json!({ "success": true, "status": 200, "message": "Upload file success.", "data": legacy_file(&f) })));
+        }
+    }
     let system_id_for_fields = system_id.clone();
     let fields = UploadFields {
         name: Some(name),
