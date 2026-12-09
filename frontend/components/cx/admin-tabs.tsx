@@ -406,7 +406,7 @@ export function AdminSettings() {
       <div style={{ fontWeight: 600 }}>Fiscal year</div>
       <div className="cx-form-grid">
         <Dropdown label="Year starts in" value={v.fiscal_year_start_month ?? "0"} onChange={set("fiscal_year_start_month")}
-          options={["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].map((m, i) => ({ value: String(i), label: m }))} />
+          options={[{ value: "0", label: "Off (no fiscal-year tag)" }, ...["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].map((m, i) => ({ value: String(i + 1), label: m }))]} />
         <Dropdown label="Year shown as" value={v.fiscal_year_era ?? "CE"} onChange={set("fiscal_year_era")} options={[{ value: "CE", label: "2026 (CE)" }, { value: "BE", label: "2569 (BE)" }]} />
       </div>
       <div style={{ fontWeight: 600 }}>Storage</div>
