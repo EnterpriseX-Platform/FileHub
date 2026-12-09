@@ -217,7 +217,7 @@ type LSource = { code: string; folder_name: string; group: string; keep_versions
 type LStage = { fiscal_year: number; source: string; code: string; name: string; active?: boolean };
 type LData = {
   enabled: boolean; configured?: boolean; current_year?: number;
-  settings?: { system_id: string; current_year: number | null; fy_start_month: number; year_offset: number; main_name: string; support_name: string };
+  settings?: { system_id: string; current_year: number | null; fy_start_month: number; year_offset: number; main_name: string; support_name: string; support_enabled?: boolean };
   sources: LSource[]; stages: LStage[]; also_in?: { code: string; basket: string }[];
 };
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].map((m, i) => ({ value: String(i + 1), label: m }));
@@ -234,7 +234,7 @@ function FiscalLayout({ basketId, isAdmin }: { basketId: string; isAdmin: boolea
   const load = React.useCallback(() => {
     api<LData>(`/baskets/${encodeURIComponent(basketId)}/layout`).then((d) => {
       const x: LData = { ...d, sources: d.sources ?? [], stages: d.stages ?? [],
-        settings: d.settings ?? { system_id: basketId, current_year: null, fy_start_month: 10, year_offset: 543, main_name: "Main", support_name: "Support" } };
+        settings: d.settings ?? { system_id: basketId, current_year: null, fy_start_month: 10, year_offset: 543, main_name: "Main", support_name: "Support", support_enabled: true } };
       setL(x); setF(x); setDirty(false);
       const y = d.current_year ?? new Date().getFullYear() + 543;
       // The basket's current fiscal year, unless someone picked another year in the Stages card.
@@ -252,7 +252,7 @@ function FiscalLayout({ basketId, isAdmin }: { basketId: string; isAdmin: boolea
     try {
       const d = await api<LData>(`/baskets/${encodeURIComponent(basketId)}/layout`, { method: "PUT", json: {
         enabled: f.enabled, current_year: f.settings.current_year, fy_start_month: f.settings.fy_start_month, year_offset: f.settings.year_offset,
-        main_name: f.settings.main_name, support_name: f.settings.support_name, sources: f.sources } });
+        main_name: f.settings.main_name, support_name: f.settings.support_name, support_enabled: f.settings.support_enabled !== false, sources: f.sources } });
       setL({ ...d, sources: d.sources ?? [], stages: d.stages ?? [] }); setF({ ...d, sources: d.sources ?? [], stages: d.stages ?? [] }); setDirty(false);
       toast({ text: "Folder layout saved." });
     } catch (e) { toast({ text: (e as Error).message, error: true }); }
@@ -289,7 +289,8 @@ function FiscalLayout({ basketId, isAdmin }: { basketId: string; isAdmin: boolea
           <Opt title="Fixed fiscal year" side={<TextField aria-label="Fixed fiscal year" inputMode="numeric" placeholder={cy ? `From the date (${cy})` : "From the date"}
             value={st.current_year ? String(st.current_year) : ""} onChange={(e) => { const n = parseInt(e.target.value, 10); setS({ current_year: Number.isFinite(n) ? n : null }); setDirty(true); }} />} />
           <Opt title="Main group folder" side={<TextField aria-label="Main group folder" value={st.main_name} onChange={(e) => { setS({ main_name: e.target.value }); setDirty(true); }} />} />
-          <Opt title="Support group folder" side={<TextField aria-label="Support group folder" value={st.support_name} onChange={(e) => { setS({ support_name: e.target.value }); setDirty(true); }} />} />
+          <Opt title="Use a support folder"><Toggle label="Use a support folder" on={st.support_enabled !== false} onChange={(v) => setS({ support_enabled: v })} /></Opt>
+          {st.support_enabled !== false && <Opt title="Support group folder" side={<TextField aria-label="Support group folder" value={st.support_name} onChange={(e) => { setS({ support_name: e.target.value }); setDirty(true); }} />} />}
         </>}
         {(f.also_in ?? []).length > 0 && <Note kind="info">{(f.also_in ?? []).map((x) => `${x.code} is also filed by ${x.basket}`).join(" · ")}</Note>}
         {st && (f.enabled || main.length > 0) && (
@@ -297,7 +298,7 @@ function FiscalLayout({ basketId, isAdmin }: { basketId: string; isAdmin: boolea
             <b>{cy ?? "<year>"}</b>{"\n"}
             {main.length > 0 && <>├─ &lt;ministry&gt; / &lt;department&gt; / {st.main_name}{"\n"}</>}
             {main.map((x) => <React.Fragment key={x.code}>│   ├─ {x.folder_name} / &lt;stage&gt;{"\n"}</React.Fragment>)}
-            └─ {st.support_name}{"\n"}
+            {st.support_enabled !== false && <>└─ {st.support_name}{"\n"}</>}
           </div>
         )}
       </div>

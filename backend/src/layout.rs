@@ -37,6 +37,7 @@ pub struct Settings {
     pub year_offset: i32,
     pub main_name: String,
     pub support_name: String,
+    pub support_enabled: bool,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -85,7 +86,7 @@ impl Settings {
     pub fn unassigned_name(&self) -> String { "Unassigned organisation".into() }
 }
 
-const SETTINGS_COLS: &str = "system_id, current_year, fy_start_month, year_offset, main_name, support_name";
+const SETTINGS_COLS: &str = "system_id, current_year, fy_start_month, year_offset, main_name, support_name, support_enabled";
 
 /// The first basket with the layout on (the old single-basket admin routes use it).
 pub async fn settings(db: &PgPool) -> Option<Settings> {
@@ -308,7 +309,7 @@ async fn place_with(db: &PgPool, h: &Hint, uploader: Option<&User>, st: Settings
         if crate::connectors::is_connector_user(db, &u.id).await { account = Some(format!("user:{}", u.id)); }
     }
 
-    if src.grp == "support" {
+    if src.grp == "support" && st.support_enabled {
         let folder = support_folder(db, &st, year).await?;
         if let Some(a) = &account { grant_to(db, &st.system_id, "folder", &folder, a, 2).await?; }
         if let Some(o) = &org { tags.push(format!("org:{}", o.code)); }
@@ -376,7 +377,7 @@ pub async fn prepare(db: &PgPool) -> ApiResult<usize> {
 
 async fn prepare_one(db: &PgPool, st: &Settings) -> ApiResult<usize> {
     let y = current_year(st);
-    for year in [y, y + 1] { support_folder(db, st, year).await?; }
+    if st.support_enabled { for year in [y, y + 1] { support_folder(db, st, year).await?; } }
     Ok(2)
 }
 
@@ -540,6 +541,8 @@ pub struct LayoutIn {
     pub main_name: String,
     #[serde(default = "support_name")]
     pub support_name: String,
+    #[serde(default = "yes")]
+    pub support_enabled: bool,
     #[serde(default)]
     pub sources: Vec<SourceIn>,
 }
@@ -584,7 +587,14 @@ pub async fn put_basket(State(s): State<Arc<AppState>>, admin: AdminUser, Path(s
     if !(1..=12).contains(&b.fy_start_month) { return Err(bad("The fiscal year's first month must be 1-12.".into())); }
     if !(-1000..=1000).contains(&b.year_offset) { return Err(bad("Year offset must be between -1000 and 1000 (543 = Buddhist era).".into())); }
     if let Some(y) = b.current_year { if !(2000..=3000).contains(&y) { return Err(bad("Fixed fiscal year must be between 2000 and 3000.".into())); } }
-    if b.main_name.trim().is_empty() || b.support_name.trim().is_empty() { return Err(bad("Main and support folder names are required.".into())); }
+    if b.main_name.trim().is_empty() { return Err(bad("Main group folder name is required.".into())); }
+    if b.support_enabled && b.support_name.trim().is_empty() { return Err(bad("Support group folder name is required while the support folder is on.".into())); }
+    if !b.support_enabled {
+        if let Some(x) = b.sources.iter().find(|x| x.group == "support") {
+            return Err(bad(format!("{} is in the support group. Move it to the main group before turning the support folder off.", x.code.trim())));
+        }
+    }
+    let support_name = if b.support_name.trim().is_empty() { "Support".to_string() } else { b.support_name.trim().to_string() };
     let mut codes = std::collections::HashSet::new();
     for (i, x) in b.sources.iter().enumerate() {
         let c = x.code.trim();
@@ -610,11 +620,20 @@ pub async fn put_basket(State(s): State<Arc<AppState>>, admin: AdminUser, Path(s
     }
     let mut tx = s.db.begin().await?;
     sqlx::query(
-        "INSERT INTO layout_settings (system_id, enabled, current_year, fy_start_month, year_offset, main_name, support_name) VALUES ($1,$2,$3,$4,$5,$6,$7)
+        "INSERT INTO layout_settings (system_id, enabled, current_year, fy_start_month, year_offset, main_name, support_name, support_enabled) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
          ON CONFLICT (system_id) DO UPDATE SET enabled = EXCLUDED.enabled, current_year = EXCLUDED.current_year, fy_start_month = EXCLUDED.fy_start_month,
-             year_offset = EXCLUDED.year_offset, main_name = EXCLUDED.main_name, support_name = EXCLUDED.support_name",
+             year_offset = EXCLUDED.year_offset, main_name = EXCLUDED.main_name, support_name = EXCLUDED.support_name, support_enabled = EXCLUDED.support_enabled",
     ).bind(&sys).bind(b.enabled).bind(b.current_year).bind(b.fy_start_month).bind(b.year_offset)
-     .bind(b.main_name.trim()).bind(b.support_name.trim()).execute(&mut *tx).await?;
+     .bind(b.main_name.trim()).bind(&support_name).bind(b.support_enabled).execute(&mut *tx).await?;
+    if !b.support_enabled {
+        // Empty support folders go to Trash (restorable); one that holds files or folders stays as it is.
+        sqlx::query(
+            "UPDATE folders f SET deleted_at = now() FROM layout_folders l
+              WHERE l.system_id = $1 AND l.path_key ~ '^y:[0-9]+/support$' AND f.id = l.folder_id AND f.deleted_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM files x WHERE x.folder_id = f.id AND x.deleted_at IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM folders c WHERE c.parent_id = f.id AND c.deleted_at IS NULL)",
+        ).bind(&sys).execute(&mut *tx).await?;
+    }
     let keep: Vec<String> = b.sources.iter().map(|x| x.code.trim().to_string()).collect();
     sqlx::query("DELETE FROM layout_sources WHERE system_id = $1 AND NOT (code = ANY($2))").bind(&sys).bind(&keep).execute(&mut *tx).await?;
     for x in &b.sources {
@@ -677,7 +696,7 @@ mod tests {
 
     #[test]
     fn configured_year_wins() {
-        let st = Settings { system_id: "s".into(), current_year: Some(2569), fy_start_month: 10, year_offset: 543, main_name: "M".into(), support_name: "S".into() };
+        let st = Settings { system_id: "s".into(), current_year: Some(2569), fy_start_month: 10, year_offset: 543, main_name: "M".into(), support_name: "S".into(), support_enabled: true };
         assert_eq!(current_year(&st), 2569);
     }
 }
