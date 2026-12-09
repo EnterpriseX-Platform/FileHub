@@ -511,7 +511,8 @@ async fn upload(
               ORDER BY f.created_at DESC LIMIT 1",
         ).bind(&p.folder_id).bind(&name).bind(up.ref_no.as_deref().map(str::trim).filter(|v| !v.is_empty()))
          .fetch_optional(&s.db).await?;
-        if let (Some(id), Some(st)) = (same, up.staged.take()) {
+        if let Some(id) = same {
+            let Some(st) = up.staged.take() else { return Err(ApiError::BadRequest("missing file body".into())); };
             let f = crate::handlers::commit_version(&s, &user, id, st, None, None, None).await?;
             append_tags(&s, &f, &extra).await?;
             let f = find_file(&s, &f.id.to_string()).await?.unwrap_or(f);
