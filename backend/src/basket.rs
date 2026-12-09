@@ -618,6 +618,18 @@ pub async fn change_status(
             "INSERT INTO file_comments (id, file_id, user_id, body, created_at) VALUES ($1,$2,$3,$4,now())",
         ).bind(crate::Id::new()).bind(id).bind(&user.0.id).bind(c).execute(&s.db).await;
     }
+    // Tell the person who uploaded the file (a real user, not a connector), unless they changed it themselves.
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT f.created_by FROM files f JOIN users u ON u.id = f.created_by WHERE f.id = $1",
+    ).bind(id).fetch_optional(&s.db).await?.flatten();
+    if let Some(uid) = owner.filter(|u| *u != user.0.id) {
+        let note = b.comment.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+        let _ = sqlx::query(
+            "INSERT INTO notifications (id, user_id, kind, title, body, link, created_at) VALUES ($1,$2,'status',$3,$4,$5,now())",
+        ).bind(crate::Id::new()).bind(&uid)
+         .bind(format!("{} changed \"{}\" to {}", user.0.display_name, name, label))
+         .bind(note).bind(format!("/f/{id}")).execute(&s.db).await;
+    }
     Ok(Json(serde_json::json!({ "id": id, "status": b.to, "label": label })))
 }
 
