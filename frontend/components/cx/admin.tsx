@@ -545,7 +545,7 @@ function Statuses({ list, transitions, onChange }: { list: StatusDef[]; transiti
                   <td className="cx-check"><input type="radio" name="initial" aria-label="Initial status" checked={s.is_initial} onChange={() => set(i, { is_initial: true })} style={{ accentColor: "var(--cx-text-primary)" }} /></td>
                   <td className="cx-check"><input type="checkbox" aria-label="Locks file" checked={s.locks_content} onChange={(e) => set(i, { locks_content: e.target.checked })} /></td>
                   <td className="cx-check"><input type="checkbox" aria-label="Awaits review" checked={!!s.awaits_review} onChange={(e) => set(i, { awaits_review: e.target.checked })} /></td>
-                  <td style={{ whiteSpace: "normal" }}>
+                  <td className="cx-chips-cell">
                     <div className="cx-chips">
                       {outs.map((t) => {
                         const to = list.find((x) => x.code === t.to_code);

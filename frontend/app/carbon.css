@@ -381,6 +381,7 @@ html.dark {
 .cx-edit-table td .cx-input:hover, .cx-edit-table td .cx-dd-trigger:hover { border-bottom-color: var(--cx-border-strong); }
 .cx-edit-table td .cx-input:focus { background: var(--cx-field); border-bottom-color: var(--cx-border-strong); }
 .cx-edit-table td.cx-check { padding-left: 12px; }
+.cx-edit-table td.cx-chips-cell { white-space: normal; padding: 6px 4px; }
 
 /* Context menu (row overflow) */
 .cx-menu { position: absolute; z-index: 70; background: var(--cx-layer); box-shadow: 0 2px 6px rgba(0,0,0,.3); min-width: 180px; padding: 4px 0; }
