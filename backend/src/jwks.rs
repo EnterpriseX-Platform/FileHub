@@ -52,6 +52,13 @@ pub async fn verify_if_configured(token: &str) -> bool {
 /// Verify signature, expiry and (when `IAMX_JWT_ISSUER`/`EDGE_JWT_ISSUER` is set)
 /// issuer against the keys at `url`. Returns the claims.
 pub async fn verify_with(url: &str, token: &str) -> Option<serde_json::Value> {
+    let iss = std::env::var("IAMX_JWT_ISSUER").ok().filter(|x| !x.trim().is_empty())
+        .or_else(|| std::env::var("EDGE_JWT_ISSUER").ok().filter(|x| !x.trim().is_empty()));
+    verify_with_issuer(url, iss.as_deref(), token).await
+}
+
+/// Signature, expiry and (when given) issuer of a token against the keys at `url`.
+pub async fn verify_with_issuer(url: &str, issuer: Option<&str>, token: &str) -> Option<serde_json::Value> {
     let header = decode_header(token).ok()?;
     let kid = header.kid.clone()?;
     let mut set = keys(url, false).await?;
@@ -62,9 +69,7 @@ pub async fn verify_with(url: &str, token: &str) -> Option<serde_json::Value> {
     let mut v = Validation::new(alg);
     v.validate_aud = false; // Keycloak tokens carry many audiences; clients are limited by IAMX_ALLOWED_CLIENTS.
     v.leeway = 30;
-    let iss = std::env::var("IAMX_JWT_ISSUER").ok().filter(|x| !x.trim().is_empty())
-        .or_else(|| std::env::var("EDGE_JWT_ISSUER").ok().filter(|x| !x.trim().is_empty()));
-    if let Some(iss) = iss { v.set_issuer(&[iss.trim()]); }
+    if let Some(iss) = issuer.map(str::trim).filter(|x| !x.is_empty()) { v.set_issuer(&[iss]); }
     decode::<serde_json::Value>(token, &key, &v).ok().map(|d| d.claims)
 }
 

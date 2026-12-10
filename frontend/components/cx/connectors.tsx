@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { api, useApi, when } from "@/lib/fh";
 import { useNav } from "./shell";
-import { Btn, Check, Confirm, Dropdown, Empty, I, Modal, Note, OverflowMenu, SkeletonRows, Tag, TextField, useToast } from "./ui";
+import { Btn, Check, Confirm, Dropdown, Empty, I, Modal, Note, OverflowMenu, SkeletonRows, Tag, TextField, Toggle, useToast } from "./ui";
 
 type Connector = {
   id: string; name: string; kind: string; enabled: boolean; read_only: boolean; trust_callers: boolean; token_hint: string | null;
@@ -28,7 +28,8 @@ export function AdminConnectors() {
   };
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div className="cx-toolbar"><span className="cx-spacer" /><Btn kind="primary" onClick={() => setEdit("new")}>Add connector</Btn></div>
+      <IamxConnector />
+      <div className="cx-toolbar"><b style={{ padding: "0 16px", alignSelf: "center" }}>FileService apps</b><span className="cx-spacer" /><Btn kind="primary" onClick={() => setEdit("new")}>Add connector</Btn></div>
       {err && <Note kind="error">{err}</Note>}
       <div className="cx-table-scroll">
         <table className="cx-table">
@@ -181,5 +182,70 @@ function ConnectorModal({ c, onClose, onSaved }: { c: Connector | null; onClose:
       )}
       {err && <Note kind="error">{err}</Note>}
     </Modal>
+  );
+}
+
+type IamxSettings = {
+  enabled: boolean; issuer: string; jwks_url: string; allowed_clients: string[]; admin_roles: string[];
+  trust_gateway: boolean; permissions_url: string;
+};
+
+const list = (v: string) => v.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
+
+/// IAMX: people signed in to the portal use FileHub with the same sign-in, and get
+/// access by their IAMX agency, roles and the agencies they are responsible for.
+function IamxConnector() {
+  const toast = useToast();
+  const { data, reload } = useApi<{ saved: boolean; settings: IamxSettings; people?: number }>("/admin/iamx-connector");
+  const [f, setF] = React.useState<IamxSettings | null>(null);
+  const [clients, setClients] = React.useState("");
+  const [admins, setAdmins] = React.useState("");
+  const [err, setErr] = React.useState<string | null>(null);
+  const [test, setTest] = React.useState<{ ok: boolean; message: string } | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  React.useEffect(() => {
+    if (!data) return;
+    setF(data.settings); setClients(data.settings.allowed_clients.join(", ")); setAdmins(data.settings.admin_roles.join(", "));
+  }, [data]);
+  if (!f) return null;
+  const set = (k: Partial<IamxSettings>) => setF({ ...f, ...k });
+  const save = async () => {
+    setErr(null); setBusy(true);
+    try {
+      await api("/admin/iamx-connector", { method: "PUT", json: { ...f, allowed_clients: list(clients), admin_roles: list(admins) } });
+      toast({ text: "IAMX connector saved." }); reload();
+    } catch (e) { setErr((e as Error).message); }
+    setBusy(false);
+  };
+  const check = async () => {
+    setTest(null);
+    try { setTest(await api<{ ok: boolean; message: string }>("/admin/iamx-connector/test", { method: "POST" })); }
+    catch (e) { setTest({ ok: false, message: (e as Error).message }); }
+  };
+  return (
+    <div className="cx-card" style={{ display: "flex", flexDirection: "column", gap: 12, padding: 16 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <b>IAMX</b>
+        {f.enabled ? <Tag color="green">On</Tag> : <Tag color="gray">Off</Tag>}
+        {data && !data.saved && <Tag color="blue">From environment</Tag>}
+        {data?.people != null && <span className="cx-helper">{data.people.toLocaleString()} people signed in through IAMX</span>}
+        <span className="cx-spacer" />
+        <Toggle label="On" on={f.enabled} onChange={(v) => set({ enabled: v })} />
+      </div>
+      <div className="cx-form-grid">
+        <TextField label="Issuer" placeholder="https://…/idp/realms/<realm>" value={f.issuer} onChange={(e) => set({ issuer: e.target.value })} />
+        <TextField label="Keys address (JWKS)" placeholder="…/protocol/openid-connect/certs" value={f.jwks_url} onChange={(e) => set({ jwks_url: e.target.value })} />
+        <TextField label="Clients allowed" placeholder="portal-gateway, reports" value={clients} onChange={(e) => setClients(e.target.value)} />
+        <TextField label="IAMX roles that are FileHub admins" placeholder="SUPER_ADMIN" value={admins} onChange={(e) => setAdmins(e.target.value)} />
+        <TextField label="Data access address" placeholder="…/iamx/api/me/permissions" value={f.permissions_url} onChange={(e) => set({ permissions_url: e.target.value })} />
+      </div>
+      <Check label="Sign in people coming through the portal gateway" checked={f.trust_gateway} onChange={(v) => set({ trust_gateway: v })} />
+      {test && <Note kind={test.ok ? "success" : "error"}>{test.message}</Note>}
+      {err && <Note kind="error">{err}</Note>}
+      <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+        <Btn kind="tertiary" onClick={check}>Test connection</Btn>
+        <Btn kind="primary" disabled={busy} onClick={save}>Save</Btn>
+      </div>
+    </div>
   );
 }

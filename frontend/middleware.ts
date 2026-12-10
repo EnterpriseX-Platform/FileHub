@@ -63,7 +63,10 @@ export function middleware(req: NextRequest) {
     Boolean(uiSso) &&
     Boolean(req.headers.get("x-filehub-edge")) &&
     Boolean(req.headers.get("x-forwarded-access-token") || req.headers.get("x-auth-request-email"));
-  if (hasSession || hasEdge) return NextResponse.next();
+  // IAMX connector: the portal gateway forwards the signed-in person's token. The
+  // backend checks its signature; this gate only decides whether to show the login page.
+  const viaGateway = Boolean(req.headers.get("x-forwarded-access-token"));
+  if (hasSession || hasEdge || viaGateway) return NextResponse.next();
 
   // Bounce to login.  `next=` preserves the deep link so a click on a
   // file URL from an email lands the user back on the file after

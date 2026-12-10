@@ -36,8 +36,8 @@ fn level_from(s: &str) -> Option<i16> {
 
 /// Every principal string the caller matches.
 pub async fn principals(db: &PgPool, user: &User) -> Result<Vec<String>, ApiError> {
-    let row: Option<(Option<String>, Vec<String>)> = sqlx::query_as(
-        "SELECT default_org_id, iamx_roles FROM users WHERE id = $1",
+    let row: Option<(Option<String>, Vec<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT default_org_id, iamx_roles, scope_org_ids FROM users WHERE id = $1",
     )
     .bind(&user.id)
     .fetch_optional(db)
@@ -47,8 +47,10 @@ pub async fn principals(db: &PgPool, user: &User) -> Result<Vec<String>, ApiErro
         format!("role:{}", user.role),
         "everyone".to_string(),
     ];
-    if let Some((org, roles)) = row {
+    if let Some((org, roles, scope)) = row {
         if let Some(o) = org { p.push(format!("org:{o}")); }
+        // Agencies the person is responsible for in IAMX count like their own.
+        for o in scope { let k = format!("org:{o}"); if !p.contains(&k) { p.push(k); } }
         for r in roles { p.push(format!("iamx:{}", r.to_uppercase())); }
     }
     Ok(p)

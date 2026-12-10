@@ -126,25 +126,7 @@ pub async fn bearer_user(state: &Arc<AppState>, headers: &axum::http::HeaderMap,
     if key.starts_with("fhk_") || key.matches('.').count() != 2 {
         return resolve_api_key(&state.db, key).await;
     }
-    let url = std::env::var("IAMX_JWKS_URL").ok().filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("EDGE_JWKS_URL").ok().filter(|v| !v.trim().is_empty()));
-    let Some(url) = url else {
-        tracing::warn!("IAMX bearer token refused: IAMX_JWKS_URL is not set");
-        return Err(ApiError::Unauthorized);
-    };
-    let Some(claims) = crate::jwks::verify_with(&url, key).await else { return Err(ApiError::Unauthorized) };
-    // Any client in the realm can mint a user token, so only the listed ones count.
-    let allowed = role_list("IAMX_ALLOWED_CLIENTS");
-    let azp = claims.get("azp").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-    let aud: Vec<String> = match claims.get("aud") {
-        Some(serde_json::Value::String(a)) => vec![a.to_lowercase()],
-        Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).map(str::to_lowercase).collect(),
-        _ => vec![],
-    };
-    if allowed.is_empty() || !(allowed.contains(&azp) || aud.iter().any(|a| allowed.contains(a))) {
-        tracing::warn!(azp = %azp, "IAMX bearer token refused: client not in IAMX_ALLOWED_CLIENTS");
-        return Err(ApiError::Forbidden);
-    }
+    let claims = crate::iamx::verify(&state.db, key).await?;
     // IAMX accounts are made by administrators and often carry email_verified=false.
     // Such a token is still accepted, but it is matched by its IAMX subject only —
     // never by email — so it cannot take over another account with that email.
@@ -155,7 +137,11 @@ pub async fn bearer_user(state: &Arc<AppState>, headers: &axum::http::HeaderMap,
     h.insert("x-forwarded-access-token", axum::http::HeaderValue::from_str(key).map_err(|_| ApiError::Unauthorized)?);
     if let Some(v) = headers.get("x-filehub-system") { h.insert("x-filehub-system", v.clone()); }
     if unverified { h.insert("x-filehub-email-unverified", axum::http::HeaderValue::from_static("1")); }
-    identity_from_trusted(state, &h).await?.ok_or(ApiError::Unauthorized)
+    let u = identity_from_trusted(state, &h).await?.ok_or(ApiError::Unauthorized)?;
+    // The agencies this person is responsible for in IAMX, refreshed in the background.
+    let (st, uid, tok) = (state.clone(), u.id.clone(), key.to_string());
+    tokio::spawn(async move { crate::iamx::refresh_scope(&st, &uid, &tok).await });
+    Ok(u)
 }
 
 /// Resolve a presented API key to its service-account `User`. Rejects revoked,
@@ -408,15 +394,19 @@ async fn edge_identity(
     state: &Arc<AppState>,
     headers: &axum::http::HeaderMap,
 ) -> Result<Option<User>, ApiError> {
-    let Ok(secret) = std::env::var("EDGE_AUTH_SECRET") else { return Ok(None) };
-    if secret.trim().is_empty() {
-        return Ok(None);
-    }
+    let secret = std::env::var("EDGE_AUTH_SECRET").unwrap_or_default();
     let presented = headers.get("x-filehub-edge").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if !crate::config::constant_eq(presented.as_bytes(), secret.as_bytes()) {
-        return Ok(None);
+    if !secret.trim().is_empty() && crate::config::constant_eq(presented.as_bytes(), secret.as_bytes()) {
+        return identity_from_trusted(state, headers).await;
     }
-    identity_from_trusted(state, headers).await
+    // IAMX connector: the portal gateway forwards the signed-in person's token. It is
+    // trusted on its own signature (checked against IAMX's keys), not on a header secret.
+    if let Some(tok) = header_str(headers, "x-forwarded-access-token") {
+        if crate::iamx::settings(&state.db).await.trust_gateway {
+            return bearer_user(state, headers, &tok).await.map(Some);
+        }
+    }
+    Ok(None)
 }
 
 /// Map an identity we already trust (edge secret matched, or a verified IAMX
@@ -460,7 +450,11 @@ async fn identity_from_trusted(
         return Err(ApiError::Forbidden);
     }
     // Admin rights are also mapped from identity-provider roles, so they are not maintained in two places.
-    let admin_roles = role_list("EDGE_ADMIN_ROLES");
+    let mut admin_roles = role_list("EDGE_ADMIN_ROLES");
+    for r in crate::iamx::settings(&state.db).await.admin_roles {
+        let r = r.trim().to_lowercase();
+        if !r.is_empty() && !admin_roles.contains(&r) { admin_roles.push(r); }
+    }
     let is_admin = !admin_roles.is_empty() && has_any(&user_roles, &admin_roles);
 
     let system_id = header_str(headers, "x-filehub-system")

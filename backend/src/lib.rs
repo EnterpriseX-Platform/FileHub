@@ -21,6 +21,7 @@ pub mod layout;
 pub mod dynamic;
 pub mod storagewatch;
 pub mod connectors;
+pub mod iamx;
 pub mod legacy;
 pub mod mount;
 pub mod legacy_import;
@@ -379,6 +380,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/acl/levels",              axum::routing::post(acl::levels))
         .route("/api/admin/connector-calls",   get(connectors::calls))
         .route("/api/admin/connectors",        get(connectors::list).post(connectors::create))
+        .route("/api/admin/iamx-connector",     get(iamx::get).put(iamx::put))
+        .route("/api/admin/iamx-connector/test", axum::routing::post(iamx::test))
         .route("/api/admin/layout",            get(layout::get))
         .route("/api/admin/layout/prepare",    axum::routing::post(layout::post_prepare))
         .route("/api/admin/layout/stages/:year", axum::routing::put(layout::put_stages))
