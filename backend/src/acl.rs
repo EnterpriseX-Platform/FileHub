@@ -72,6 +72,7 @@ pub async fn file_level(db: &PgPool, user: &User, file_id: Id) -> Result<i32, Ap
     .await?
     .ok_or(ApiError::NotFound)?;
     if personal_block(db, user, &f.system_id).await? { return Ok(0); }
+    if agency_block(db, user, file_id).await? { return Ok(0); }
     let p = principals(db, user).await?;
     let l: i32 = sqlx::query_scalar("SELECT fh_level($1,$2,$3,$4,$5,$6,$7)")
         .bind(&p).bind(&user.role).bind(&f.system_id).bind(&f.folder_id)
@@ -645,7 +646,24 @@ pub async fn visibility(db: &PgPool, user: &User, scope: &[String]) -> Result<Vi
 /// WHERE fragment for files alias `a`; `b`, `f`, `fi`, `u` are bind positions
 /// of the baskets, folders, files arrays and the user id array (`($u)[1]`).
 pub fn vis_sql(a: &str, b: usize, f: usize, fi: usize, u: usize) -> String {
-    format!(" AND (({a}.folder_id IS NULL AND {a}.system_id = ANY(${b})) OR {a}.folder_id = ANY(${f}) OR {a}.id::text = ANY(${fi}) OR {a}.created_by = (${u})[1])")
+    format!(" AND (({a}.folder_id IS NULL AND {a}.system_id = ANY(${b})) OR {a}.folder_id = ANY(${f}) OR {a}.id::text = ANY(${fi}) OR {a}.created_by = (${u})[1]){}",
+        agency_sql(a, &format!("(${u})[1]")))
+}
+
+/// People who come in through the portal (IAMX) see only files of their own
+/// agency (and the agencies IAMX makes them responsible for), plus what they
+/// uploaded themselves. Files with no agency are for FileHub admins only.
+/// Admins, connector accounts and local accounts are not limited by this.
+pub fn agency_sql(a: &str, uid: &str) -> String {
+    format!(" AND (NOT EXISTS (SELECT 1 FROM users au WHERE au.id = {uid} AND au.source = 'edge' AND au.role <> 'admin')
+              OR {a}.created_by = {uid}
+              OR {a}.org_id IN (SELECT o FROM users au, unnest(array_append(au.scope_org_ids, au.default_org_id)) o WHERE au.id = {uid}))")
+}
+
+async fn agency_block(db: &PgPool, user: &User, file_id: Id) -> Result<bool, ApiError> {
+    let ok: bool = sqlx::query_scalar(&format!("SELECT EXISTS (SELECT 1 FROM files f WHERE f.id = $1{})", agency_sql("f", "$2")))
+        .bind(file_id).bind(&user.id).fetch_one(db).await?;
+    Ok(!ok)
 }
 
 
