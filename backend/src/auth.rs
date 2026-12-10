@@ -459,6 +459,14 @@ async fn identity_from_trusted(
 
     let system_id = header_str(headers, "x-filehub-system")
         .or_else(|| std::env::var("EDGE_DEFAULT_SYSTEM").ok());
+    // A basket that does not exist (a stale default, a caller's typo) must not stop
+    // the person signing in — it only fails the account's foreign key.
+    let system_id = match system_id {
+        Some(sid) => sqlx::query_scalar::<_, String>("SELECT id FROM systems WHERE id = $1")
+            .bind(&sid).fetch_optional(&state.db).await?
+            .or_else(|| { tracing::warn!(system = %sid, "SSO default basket not found; ignored"); None }),
+        None => None,
+    };
     // The user's organisation — from the identity-provider claim first, else from the header.
     let org_id = resolve_org(
         state,
@@ -595,7 +603,14 @@ async fn resolve_org(
     org_code: Option<String>,
     org_name: Option<String>,
 ) -> Result<Option<String>, ApiError> {
-    let (Some(system_id), Some(code)) = (system_id, org_code) else { return Ok(None) };
+    let Some(code) = org_code else { return Ok(None) };
+    // An agency already set up is found by its code alone.
+    if let Some((id,)) = sqlx::query_as::<_, (String,)>("SELECT id FROM orgs WHERE code = $1")
+        .bind(&code).fetch_optional(&state.db).await?
+    {
+        return Ok(Some(id));
+    }
+    let Some(system_id) = system_id else { return Ok(None) };
     let name = org_name.unwrap_or_else(|| code.clone());
     if let Some((id,)) = sqlx::query_as::<_, (String,)>("SELECT id FROM orgs WHERE code = $1")
         .bind(&code)
