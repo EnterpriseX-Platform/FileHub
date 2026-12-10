@@ -187,7 +187,7 @@ function ConnectorModal({ c, onClose, onSaved }: { c: Connector | null; onClose:
 
 type IamxSettings = {
   enabled: boolean; issuer: string; jwks_url: string; allowed_clients: string[]; admin_roles: string[];
-  trust_gateway: boolean; permissions_url: string;
+  trust_gateway: boolean; permissions_url: string; console_roles: string[];
 };
 
 const list = (v: string) => v.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
@@ -200,19 +200,20 @@ function IamxConnector() {
   const [f, setF] = React.useState<IamxSettings | null>(null);
   const [clients, setClients] = React.useState("");
   const [admins, setAdmins] = React.useState("");
+  const [consoleRoles, setConsoleRoles] = React.useState("");
   const [err, setErr] = React.useState<string | null>(null);
   const [test, setTest] = React.useState<{ ok: boolean; message: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
   React.useEffect(() => {
     if (!data) return;
-    setF(data.settings); setClients(data.settings.allowed_clients.join(", ")); setAdmins(data.settings.admin_roles.join(", "));
+    setF(data.settings); setClients(data.settings.allowed_clients.join(", ")); setAdmins(data.settings.admin_roles.join(", ")); setConsoleRoles((data.settings.console_roles ?? []).join(", "));
   }, [data]);
   if (!f) return null;
   const set = (k: Partial<IamxSettings>) => setF({ ...f, ...k });
   const save = async () => {
     setErr(null); setBusy(true);
     try {
-      await api("/admin/iamx-connector", { method: "PUT", json: { ...f, allowed_clients: list(clients), admin_roles: list(admins) } });
+      await api("/admin/iamx-connector", { method: "PUT", json: { ...f, allowed_clients: list(clients), admin_roles: list(admins), console_roles: list(consoleRoles) } });
       toast({ text: "IAMX connector saved." }); reload();
     } catch (e) { setErr((e as Error).message); }
     setBusy(false);
@@ -237,6 +238,7 @@ function IamxConnector() {
         <TextField label="Keys address (JWKS)" placeholder="…/protocol/openid-connect/certs" value={f.jwks_url} onChange={(e) => set({ jwks_url: e.target.value })} />
         <TextField label="Clients allowed" placeholder="portal-gateway, reports" value={clients} onChange={(e) => setClients(e.target.value)} />
         <TextField label="IAMX roles that are FileHub admins" placeholder="SUPER_ADMIN" value={admins} onChange={(e) => setAdmins(e.target.value)} />
+        <TextField label="IAMX roles that may open the console" placeholder="Everyone signed in" value={consoleRoles} onChange={(e) => setConsoleRoles(e.target.value)} />
         <TextField label="Data access address" placeholder="…/iamx/api/me/permissions" value={f.permissions_url} onChange={(e) => set({ permissions_url: e.target.value })} />
       </div>
       <Check label="Sign in people coming through the portal gateway" checked={f.trust_gateway} onChange={(v) => set({ trust_gateway: v })} />

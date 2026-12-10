@@ -30,6 +30,9 @@ pub struct Settings {
     pub trust_gateway: bool,
     /// IAMX's "my data access" endpoint, called with the person's own token.
     pub permissions_url: String,
+    /// IAMX roles that may open the web console (empty = everyone). The API is not gated by this.
+    #[serde(default)]
+    pub console_roles: Vec<String>,
 }
 
 fn env_list(k: &str) -> Vec<String> {
@@ -48,6 +51,7 @@ fn from_env() -> Settings {
         admin_roles: env_list("EDGE_ADMIN_ROLES"),
         trust_gateway: false,
         permissions_url: String::new(),
+        console_roles: vec![],
     }
 }
 
@@ -57,7 +61,7 @@ fn cache() -> &'static RwLock<Cached> {
     C.get_or_init(|| RwLock::new(Cached { s: None, at: None }))
 }
 
-const COLS: &str = "enabled, issuer, jwks_url, allowed_clients, admin_roles, trust_gateway, permissions_url";
+const COLS: &str = "enabled, issuer, jwks_url, allowed_clients, admin_roles, trust_gateway, permissions_url, console_roles";
 
 /// The connector as saved (or the environment's values before it is), cached for 30 s.
 pub async fn settings(db: &sqlx::PgPool) -> Settings {
@@ -156,6 +160,7 @@ pub struct Input {
     #[serde(default)] pub admin_roles: Vec<String>,
     #[serde(default)] pub trust_gateway: bool,
     #[serde(default)] pub permissions_url: String,
+    #[serde(default)] pub console_roles: Vec<String>,
 }
 
 fn clean(v: &[String]) -> Vec<String> {
@@ -180,11 +185,11 @@ pub async fn put(State(s): State<Arc<AppState>>, _: AdminUser, Json(b): Json<Inp
     if b.enabled && b.issuer.trim().is_empty() { return Err(bad("Issuer is required while the connector is on.")); }
     if b.enabled && clean(&b.allowed_clients).is_empty() { return Err(bad("Add at least one client that may sign people in.")); }
     sqlx::query(
-        "INSERT INTO iamx_connector (id, enabled, issuer, jwks_url, allowed_clients, admin_roles, trust_gateway, permissions_url, updated_at)
-         VALUES (1,$1,$2,$3,$4,$5,$6,$7,now())
-         ON CONFLICT (id) DO UPDATE SET enabled=$1, issuer=$2, jwks_url=$3, allowed_clients=$4, admin_roles=$5, trust_gateway=$6, permissions_url=$7, updated_at=now()",
+        "INSERT INTO iamx_connector (id, enabled, issuer, jwks_url, allowed_clients, admin_roles, trust_gateway, permissions_url, console_roles, updated_at)
+         VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,now())
+         ON CONFLICT (id) DO UPDATE SET enabled=$1, issuer=$2, jwks_url=$3, allowed_clients=$4, admin_roles=$5, trust_gateway=$6, permissions_url=$7, console_roles=$8, updated_at=now()",
     ).bind(b.enabled).bind(b.issuer.trim()).bind(b.jwks_url.trim()).bind(clean(&b.allowed_clients)).bind(clean(&b.admin_roles))
-     .bind(b.trust_gateway).bind(b.permissions_url.trim()).execute(&s.db).await?;
+     .bind(b.trust_gateway).bind(b.permissions_url.trim()).bind(clean(&b.console_roles)).execute(&s.db).await?;
     forget().await;
     let st = settings(&s.db).await;
     Ok(Json(json!({ "saved": true, "settings": st })))
@@ -219,4 +224,17 @@ mod tests {
         let v = serde_json::json!({"v_user_effective_data_access":[{"agency_path":"01000.01007"},{"agency_path":"02000"},{"agency_path":"01000.01007"}]});
         assert_eq!(codes_from(&v), vec!["01007".to_string(), "02000".to_string()]);
     }
+}
+
+/// GET /api/auth/console — may this person open the web console? 204 yes, 403 no.
+/// FileHub's own accounts (with a password) and admins always may; people signed in
+/// through IAMX need one of the connector's console roles when any are set.
+pub async fn console(State(s): State<Arc<AppState>>, user: crate::auth::AuthUser) -> ApiResult<axum::http::StatusCode> {
+    let u = user.0;
+    if u.role == "admin" || !u.password_hash.is_empty() { return Ok(axum::http::StatusCode::NO_CONTENT); }
+    let need = lower(&settings(&s.db).await.console_roles);
+    if need.is_empty() { return Ok(axum::http::StatusCode::NO_CONTENT); }
+    let roles: Vec<String> = sqlx::query_scalar("SELECT iamx_roles FROM users WHERE id = $1")
+        .bind(&u.id).fetch_optional(&s.db).await?.unwrap_or_default();
+    if roles.iter().any(|r| need.contains(&r.to_lowercase())) { Ok(axum::http::StatusCode::NO_CONTENT) } else { Err(ApiError::Forbidden) }
 }

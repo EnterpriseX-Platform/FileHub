@@ -30,7 +30,16 @@ async function edgeAccess(): Promise<{ denied: boolean; email?: string }> {
     const h = await headers();
     // The console uses its own login unless the proxy marks this request as
     // SSO (x-filehub-ui-sso), in which case the proxy identity is checked here.
-    if (!h.get("x-filehub-ui-sso")) return { denied: false };
+    // Signed in through the portal gateway (IAMX connector): the console is open only to
+    // the IAMX roles set on the connector. The API stays open to source systems.
+    if (!h.get("x-filehub-ui-sso")) {
+      const tok = h.get("x-forwarded-access-token");
+      if (!tok) return { denied: false };
+      const fwd: Record<string, string> = { "x-forwarded-access-token": tok };
+      const c = h.get("cookie"); if (c) fwd.cookie = c;
+      const r = await fetch(`${backend}/fh/api/auth/console`, { headers: fwd, cache: "no-store" });
+      return { denied: r.status === 403 };
+    }
     const fwd: Record<string, string> = {};
     for (const k of [
       "cookie",

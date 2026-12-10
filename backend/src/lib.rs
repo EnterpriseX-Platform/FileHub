@@ -381,6 +381,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/connector-calls",   get(connectors::calls))
         .route("/api/admin/connectors",        get(connectors::list).post(connectors::create))
         .route("/api/admin/iamx-connector",     get(iamx::get).put(iamx::put))
+        .route("/api/auth/console",            get(iamx::console))
         .route("/api/admin/iamx-connector/test", axum::routing::post(iamx::test))
         .route("/api/admin/layout",            get(layout::get))
         .route("/api/admin/layout/prepare",    axum::routing::post(layout::post_prepare))
