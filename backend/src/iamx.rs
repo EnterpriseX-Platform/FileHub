@@ -33,6 +33,10 @@ pub struct Settings {
     /// IAMX roles that may open the web console (empty = everyone). The API is not gated by this.
     #[serde(default)]
     pub console_roles: Vec<String>,
+    /// The gateway's sign-in check (oauth2-proxy `/oauth2/auth`), asked with the browser's
+    /// cookies; answers with the person's token in `X-Auth-Request-Access-Token`.
+    #[serde(default)]
+    pub gateway_auth_url: String,
 }
 
 fn env_list(k: &str) -> Vec<String> {
@@ -52,6 +56,7 @@ fn from_env() -> Settings {
         trust_gateway: false,
         permissions_url: String::new(),
         console_roles: vec![],
+        gateway_auth_url: String::new(),
     }
 }
 
@@ -61,7 +66,7 @@ fn cache() -> &'static RwLock<Cached> {
     C.get_or_init(|| RwLock::new(Cached { s: None, at: None }))
 }
 
-const COLS: &str = "enabled, issuer, jwks_url, allowed_clients, admin_roles, trust_gateway, permissions_url, console_roles";
+const COLS: &str = "enabled, issuer, jwks_url, allowed_clients, admin_roles, trust_gateway, permissions_url, console_roles, gateway_auth_url";
 
 /// The connector as saved (or the environment's values before it is), cached for 30 s.
 pub async fn settings(db: &sqlx::PgPool) -> Settings {
@@ -161,6 +166,7 @@ pub struct Input {
     #[serde(default)] pub trust_gateway: bool,
     #[serde(default)] pub permissions_url: String,
     #[serde(default)] pub console_roles: Vec<String>,
+    #[serde(default)] pub gateway_auth_url: String,
 }
 
 fn clean(v: &[String]) -> Vec<String> {
@@ -180,16 +186,16 @@ pub async fn get(State(s): State<Arc<AppState>>, _: AdminUser) -> ApiResult<Json
 pub async fn put(State(s): State<Arc<AppState>>, _: AdminUser, Json(b): Json<Input>) -> ApiResult<Json<Value>> {
     let bad = |m: &str| ApiError::BadRequest(m.into());
     let url_ok = |u: &str| u.is_empty() || u.starts_with("http://") || u.starts_with("https://");
-    if !url_ok(b.jwks_url.trim()) || !url_ok(b.permissions_url.trim()) || !url_ok(b.issuer.trim()) { return Err(bad("Addresses must start with http:// or https://.")); }
+    if !url_ok(b.jwks_url.trim()) || !url_ok(b.gateway_auth_url.trim()) || !url_ok(b.permissions_url.trim()) || !url_ok(b.issuer.trim()) { return Err(bad("Addresses must start with http:// or https://.")); }
     if b.enabled && b.jwks_url.trim().is_empty() { return Err(bad("Keys address (JWKS) is required while the connector is on.")); }
     if b.enabled && b.issuer.trim().is_empty() { return Err(bad("Issuer is required while the connector is on.")); }
     if b.enabled && clean(&b.allowed_clients).is_empty() { return Err(bad("Add at least one client that may sign people in.")); }
     sqlx::query(
-        "INSERT INTO iamx_connector (id, enabled, issuer, jwks_url, allowed_clients, admin_roles, trust_gateway, permissions_url, console_roles, updated_at)
-         VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,now())
-         ON CONFLICT (id) DO UPDATE SET enabled=$1, issuer=$2, jwks_url=$3, allowed_clients=$4, admin_roles=$5, trust_gateway=$6, permissions_url=$7, console_roles=$8, updated_at=now()",
+        "INSERT INTO iamx_connector (id, enabled, issuer, jwks_url, allowed_clients, admin_roles, trust_gateway, permissions_url, console_roles, gateway_auth_url, updated_at)
+         VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,now())
+         ON CONFLICT (id) DO UPDATE SET enabled=$1, issuer=$2, jwks_url=$3, allowed_clients=$4, admin_roles=$5, trust_gateway=$6, permissions_url=$7, console_roles=$8, gateway_auth_url=$9, updated_at=now()",
     ).bind(b.enabled).bind(b.issuer.trim()).bind(b.jwks_url.trim()).bind(clean(&b.allowed_clients)).bind(clean(&b.admin_roles))
-     .bind(b.trust_gateway).bind(b.permissions_url.trim()).bind(clean(&b.console_roles)).execute(&s.db).await?;
+     .bind(b.trust_gateway).bind(b.permissions_url.trim()).bind(clean(&b.console_roles)).bind(b.gateway_auth_url.trim()).execute(&s.db).await?;
     forget().await;
     let st = settings(&s.db).await;
     Ok(Json(json!({ "saved": true, "settings": st })))
@@ -230,11 +236,45 @@ mod tests {
 /// FileHub's own accounts (with a password) and admins always may; people signed in
 /// through IAMX need one of the connector's console roles when any are set.
 pub async fn console(State(s): State<Arc<AppState>>, user: crate::auth::AuthUser) -> ApiResult<axum::http::StatusCode> {
-    let u = user.0;
-    if u.role == "admin" || !u.password_hash.is_empty() { return Ok(axum::http::StatusCode::NO_CONTENT); }
-    let need = lower(&settings(&s.db).await.console_roles);
-    if need.is_empty() { return Ok(axum::http::StatusCode::NO_CONTENT); }
+    if console_allowed(&s.db, &user.0).await? { Ok(axum::http::StatusCode::NO_CONTENT) } else { Err(ApiError::Forbidden) }
+}
+
+pub async fn console_allowed(db: &sqlx::PgPool, u: &crate::auth::User) -> ApiResult<bool> {
+    if u.role == "admin" || !u.password_hash.is_empty() { return Ok(true); }
+    let need = lower(&settings(db).await.console_roles);
+    if need.is_empty() { return Ok(true); }
     let roles: Vec<String> = sqlx::query_scalar("SELECT iamx_roles FROM users WHERE id = $1")
-        .bind(&u.id).fetch_optional(&s.db).await?.unwrap_or_default();
-    if roles.iter().any(|r| need.contains(&r.to_lowercase())) { Ok(axum::http::StatusCode::NO_CONTENT) } else { Err(ApiError::Forbidden) }
+        .bind(&u.id).fetch_optional(db).await?.unwrap_or_default();
+    Ok(roles.iter().any(|r| need.contains(&r.to_lowercase())))
+}
+
+struct GwCache { m: std::collections::HashMap<String, (Option<String>, Instant)> }
+fn gw_cache() -> &'static RwLock<GwCache> {
+    static C: OnceLock<RwLock<GwCache>> = OnceLock::new();
+    C.get_or_init(|| RwLock::new(GwCache { m: Default::default() }))
+}
+
+/// The portal token for this browser, asked from the gateway's sign-in check with the
+/// browser's cookies (cached 60 s per cookie set). The token is verified by the caller.
+pub async fn gateway_token(db: &sqlx::PgPool, headers: &axum::http::HeaderMap) -> Option<String> {
+    let cookie = headers.get(axum::http::header::COOKIE)?.to_str().ok()?.to_string();
+    if cookie.trim().is_empty() { return None; }
+    let st = settings(db).await;
+    let url = st.gateway_auth_url.trim().to_string();
+    if !st.enabled || !st.trust_gateway || url.is_empty() { return None; }
+    let key = crate::auth::hash_api_key(&cookie);
+    {
+        let c = gw_cache().read().await;
+        if let Some((t, at)) = c.m.get(&key) { if at.elapsed() < Duration::from_secs(60) { return t.clone(); } }
+    }
+    let tok = async {
+        let r = reqwest::Client::builder().timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none()).build().ok()?
+            .get(&url).header(axum::http::header::COOKIE, &cookie).send().await.ok()?;
+        if !r.status().is_success() { return None; }
+        r.headers().get("x-auth-request-access-token").and_then(|v| v.to_str().ok()).map(str::to_string).filter(|t| !t.is_empty())
+    }.await;
+    let mut c = gw_cache().write().await;
+    if c.m.len() > 5000 { c.m.clear(); }
+    c.m.insert(key, (tok.clone(), Instant::now()));
+    tok
 }

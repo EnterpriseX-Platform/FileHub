@@ -183,6 +183,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     // /me extractor self-gate is sufficient.
     let public: Router<Arc<AppState>> = Router::new()
         .route("/api/auth/login",             axum::routing::post(auth::login))
+        .route("/api/auth/sso",               axum::routing::post(auth::sso))
         .route("/api/auth/signup",            axum::routing::post(auth::signup))
         .route("/api/auth/logout",            axum::routing::post(auth::logout))
         .route("/api/auth/me",                get(auth::me))

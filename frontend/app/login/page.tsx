@@ -44,12 +44,27 @@ function LoginInner() {
   const [busy, setBusy]         = React.useState(false);
   const [error, setError]       = React.useState<string>("");
 
+  // Signed in to the portal? Turn that into a FileHub session first (the IAMX connector
+  // asks the portal gateway), so nobody signs in twice.
+  const [sso, setSso] = React.useState<"checking" | "none" | "denied">("checking");
+  React.useEffect(() => {
+    let gone = false;
+    fetch("/filehub/api/auth/sso", { method: "POST", credentials: "include" })
+      .then((r) => {
+        if (gone) return;
+        if (r.status === 204) { reload(); router.replace(safeNext(params.get("next"))); return; }
+        setSso(r.status === 403 ? "denied" : "none");
+      })
+      .catch(() => { if (!gone) setSso("none"); });
+    return () => { gone = true; };
+  }, [reload, router, params]);
+
   // Already logged in?  Bounce straight to the redirect target.
   React.useEffect(() => {
-    if (!loading && user) {
+    if (sso === "none" && !loading && user) {
       router.replace(safeNext(params.get("next")));
     }
-  }, [loading, user, router, params]);
+  }, [sso, loading, user, router, params]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,6 +112,7 @@ function LoginInner() {
           </div>
           <h1 className="cx-login-title">Sign in</h1>
           <p className="cx-login-tagline">{tagline}</p>
+          {sso === "denied" && <Note kind="error">You are signed in to the portal, but your account has no access to {brand.brand_name}. Ask your administrator.</Note>}
           <TextField id="email" label="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)}
             placeholder={brand.login_email_placeholder} autoFocus required autoComplete="username" />
           <TextField id="password" label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}

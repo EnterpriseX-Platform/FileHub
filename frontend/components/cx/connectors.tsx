@@ -187,7 +187,7 @@ function ConnectorModal({ c, onClose, onSaved }: { c: Connector | null; onClose:
 
 type IamxSettings = {
   enabled: boolean; issuer: string; jwks_url: string; allowed_clients: string[]; admin_roles: string[];
-  trust_gateway: boolean; permissions_url: string; console_roles: string[];
+  trust_gateway: boolean; permissions_url: string; console_roles: string[]; gateway_auth_url?: string;
 };
 
 const list = (v: string) => v.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
@@ -239,6 +239,7 @@ function IamxConnector() {
         <TextField label="Clients allowed" placeholder="portal-gateway, reports" value={clients} onChange={(e) => setClients(e.target.value)} />
         <TextField label="IAMX roles that are FileHub admins" placeholder="SUPER_ADMIN" value={admins} onChange={(e) => setAdmins(e.target.value)} />
         <TextField label="IAMX roles that may open the console" placeholder="Everyone signed in" value={consoleRoles} onChange={(e) => setConsoleRoles(e.target.value)} />
+        <TextField label="Gateway sign-in check" placeholder="…/oauth2/auth" value={f.gateway_auth_url ?? ""} onChange={(e) => set({ gateway_auth_url: e.target.value })} />
         <TextField label="Data access address" placeholder="…/iamx/api/me/permissions" value={f.permissions_url} onChange={(e) => set({ permissions_url: e.target.value })} />
       </div>
       <Check label="Sign in people coming through the portal gateway" checked={f.trust_gateway} onChange={(v) => set({ trust_gateway: v })} />

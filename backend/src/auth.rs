@@ -406,6 +406,10 @@ async fn edge_identity(
             return bearer_user(state, headers, &tok).await.map(Some);
         }
     }
+    // Not routed through the gateway: ask it who this browser is (portal cookie).
+    if let Some(tok) = crate::iamx::gateway_token(&state.db, headers).await {
+        return bearer_user(state, headers, &tok).await.map(Some);
+    }
     Ok(None)
 }
 
@@ -1007,4 +1011,23 @@ pub async fn signup(State(s): State<Arc<AppState>>, headers: axum::http::HeaderM
         tracing::info!(email = %email, "self sign-up waiting for approval");
     }
     Ok(Json(serde_json::json!({ "status": "pending" })))
+}
+
+/// POST /api/auth/sso — someone signed in to the portal opens FileHub: give them a
+/// FileHub session (8 hours) when the console is open to them. 204 / 403 / 401.
+pub async fn sso(State(s): State<Arc<AppState>>, jar: CookieJar, headers: axum::http::HeaderMap) -> Result<(CookieJar, StatusCode), ApiError> {
+    if let Some(t) = jar.get(COOKIE_NAME).map(|c| c.value().to_string()) {
+        let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE token = $1 AND expires_at > now())")
+            .bind(&t).fetch_one(&s.db).await?;
+        if live { return Ok((jar, StatusCode::NO_CONTENT)); }
+    }
+    let Some(user) = edge_identity(&s, &headers).await? else { return Err(ApiError::Unauthorized) };
+    if !crate::iamx::console_allowed(&s.db, &user).await? { return Err(ApiError::Forbidden); }
+    let token = random_session_token();
+    sqlx::query("INSERT INTO sessions (id, user_id, token, expires_at) VALUES ($1, $2, $3, $4)")
+        .bind(crate::Id::new()).bind(&user.id).bind(&token).bind(Utc::now() + Duration::hours(8))
+        .execute(&s.db).await?;
+    let cookie = Cookie::build((COOKIE_NAME, token)).path("/").http_only(true).same_site(SameSite::Lax)
+        .secure(cookie_secure()).max_age(time::Duration::hours(8)).build();
+    Ok((jar.add(with_cookie_domain(cookie)), StatusCode::NO_CONTENT))
 }
