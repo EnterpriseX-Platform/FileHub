@@ -145,15 +145,16 @@ pub async fn bearer_user(state: &Arc<AppState>, headers: &axum::http::HeaderMap,
         tracing::warn!(azp = %azp, "IAMX bearer token refused: client not in IAMX_ALLOWED_CLIENTS");
         return Err(ApiError::Forbidden);
     }
-    if claims.get("email_verified").and_then(|v| v.as_bool()) == Some(false) {
-        tracing::warn!("IAMX bearer token refused: email not verified");
-        return Err(ApiError::Forbidden);
-    }
+    // IAMX accounts are made by administrators and often carry email_verified=false.
+    // Such a token is still accepted, but it is matched by its IAMX subject only —
+    // never by email — so it cannot take over another account with that email.
+    let unverified = claims.get("email_verified").and_then(|v| v.as_bool()) == Some(false);
     // Only the verified token and the basket hint. The agency comes from the
     // signed claim alone — a caller-set header would re-home them into any agency.
     let mut h = axum::http::HeaderMap::new();
     h.insert("x-forwarded-access-token", axum::http::HeaderValue::from_str(key).map_err(|_| ApiError::Unauthorized)?);
     if let Some(v) = headers.get("x-filehub-system") { h.insert("x-filehub-system", v.clone()); }
+    if unverified { h.insert("x-filehub-email-unverified", axum::http::HeaderValue::from_static("1")); }
     identity_from_trusted(state, &h).await?.ok_or(ApiError::Unauthorized)
 }
 
@@ -485,6 +486,16 @@ async fn identity_from_trusted(
     };
     let found = match by_subject {
         Some(u) => Some(u),
+        None if header_str(headers, "x-filehub-email-unverified").is_some() => {
+            // Unverified email: never match by email; refuse if that email is already someone's account.
+            let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE lower(email) = lower($1))")
+                .bind(&email).fetch_one(&state.db).await?;
+            if taken {
+                tracing::warn!(email = %email, "SSO identity refused: unverified email already belongs to another account");
+                return Err(ApiError::Forbidden);
+            }
+            None
+        }
         None => {
             let by_email = sqlx::query_as::<_, User>("SELECT * FROM users WHERE email = $1 AND status = 'active'")
                 .bind(&email).fetch_optional(&state.db).await?;
