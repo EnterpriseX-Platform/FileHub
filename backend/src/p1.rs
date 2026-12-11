@@ -288,8 +288,7 @@ pub async fn get_preview(
     .ok_or(ApiError::NotFound)?;
     // Map "you can't see this file" to 404 so personal-drive contents don't
     // leak existence via the response code.
-    if crate::acl::require_file(&s.db, &user.0, file.id, crate::acl::VIEW).await.is_err()
-        || crate::auth::ensure_system_access(&s.db, &user.0, &file.system_id).await.is_err() {
+    if crate::acl::require_file(&s.db, &user.0, file.id, crate::acl::VIEW).await.is_err() {
         return Err(ApiError::NotFound);
     }
     // Where downloads are stamped the on-screen copy is stamped too (it can be saved/printed).

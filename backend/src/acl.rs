@@ -71,9 +71,17 @@ pub async fn file_level(db: &PgPool, user: &User, file_id: Id) -> Result<i32, Ap
     .fetch_optional(db)
     .await?
     .ok_or(ApiError::NotFound)?;
-    if personal_block(db, user, &f.system_id).await? { return Ok(0); }
     if agency_block(db, user, file_id).await? { return Ok(0); }
     let p = principals(db, user).await?;
+    // Someone else's My Drive: only what was shared with you (the file or a
+    // folder above it) counts, never your role, and nothing else in that drive.
+    if personal_block(db, user, &f.system_id).await? {
+        let l: i32 = sqlx::query_scalar("SELECT fh_level($1,'none',$2,$3,$4,$5,$6)")
+            .bind(&p).bind(&f.system_id).bind(&f.folder_id)
+            .bind(file_id).bind(&f.created_by).bind(&user.id)
+            .fetch_one(db).await?;
+        return Ok(l);
+    }
     let l: i32 = sqlx::query_scalar("SELECT fh_level($1,$2,$3,$4,$5,$6,$7)")
         .bind(&p).bind(&user.role).bind(&f.system_id).bind(&f.folder_id)
         .bind(file_id).bind(&f.created_by).bind(&user.id)
@@ -657,6 +665,7 @@ pub fn vis_sql(a: &str, b: usize, f: usize, fi: usize, u: usize) -> String {
 pub fn agency_sql(a: &str, uid: &str) -> String {
     format!(" AND (NOT EXISTS (SELECT 1 FROM users au WHERE au.id = {uid} AND au.source = 'edge' AND au.role <> 'admin')
               OR {a}.created_by = {uid}
+              OR EXISTS (SELECT 1 FROM acl_entries ae WHERE ae.resource_type = 'file' AND ae.resource_id = {a}.id::text AND ae.principal = 'user:' || {uid})
               OR {a}.org_id IN (SELECT o FROM users au, unnest(array_append(au.scope_org_ids, au.default_org_id)) o WHERE au.id = {uid}))")
 }
 

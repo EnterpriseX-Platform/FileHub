@@ -1,4 +1,5 @@
 "use client";
+import { FilePanel } from "./file-panel";
 
 import * as React from "react";
 import Link from "next/link";
@@ -79,7 +80,7 @@ export function FileList({ kind, q, filters = "" }: { kind: "recent" | "shared" 
   }[kind];
   const open = (r: Row) => r.kind === "folder"
     ? router.push(`/b/${r.system_id}?folder=${r.id}`)
-    : router.push(`/b/${r.system_id}?${r.folder_id ? `folder=${r.folder_id}&` : ""}file=${r.id}`);
+    : router.push(`/f/${r.id}`);
   return (
     <div className="cx-page">
       <div className="cx-ph" style={{ marginTop: 0 }}>
@@ -251,9 +252,17 @@ export function DownloadList() {
 export function GoToFile({ id }: { id: string }) {
   const router = useRouter();
   const [err, setErr] = React.useState<string | null>(null);
+  // A file shared from someone else's My Drive: you may open the file, not
+  // their drive, so it opens on its own instead of inside the basket.
+  const [alone, setAlone] = React.useState(false);
   React.useEffect(() => {
-    api<FileRow>(`/files/${id}`).then((f) => router.replace(`/b/${f.system_id}?${f.folder_id ? `folder=${f.folder_id}&` : ""}file=${f.id}`)).catch((e) => setErr(e.message));
+    api<FileRow>(`/files/${id}`).then(async (f) => {
+      const canBrowse = await api(`/files?system_id=${encodeURIComponent(f.system_id)}&limit=1`).then(() => true, () => false);
+      if (canBrowse) router.replace(`/b/${f.system_id}?${f.folder_id ? `folder=${f.folder_id}&` : ""}file=${f.id}`);
+      else setAlone(true);
+    }).catch((e) => setErr(e.message));
   }, [id, router]);
+  if (alone) return <FilePanel fileId={id} settingsFor={async () => null} onClose={() => router.back()} onChanged={() => {}} onShare={() => {}} onStatus={() => {}} />;
   return <div className="cx-page">{err ? <Note kind="error">{err}</Note> : <span className="cx-skel" style={{ width: 200 }} />}</div>;
 }
 export function GoToFolder({ id }: { id: string }) {
