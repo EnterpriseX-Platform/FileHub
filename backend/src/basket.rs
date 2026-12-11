@@ -998,7 +998,9 @@ pub async fn summary(State(s): State<Arc<AppState>>, user: AuthUser, Path(sys): 
               WHERE f.system_id = $1 AND f.deleted_at IS NULL AND st.locks_content AND NOT st.awaits_review
                 AND f.modified_at >= (date_trunc('month', now() AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok')),
             (SELECT COUNT(*) FROM share_links l JOIN files f ON f.id::text = l.file_id::text
-              WHERE f.system_id = $1 AND f.deleted_at IS NULL AND l.expires_at > now() AND l.expires_at < now() + interval '30 days'),
+              WHERE f.system_id = $1 AND f.deleted_at IS NULL AND l.revoked_at IS NULL
+                AND (l.max_downloads IS NULL OR l.download_count < l.max_downloads)
+                AND l.expires_at > now() AND l.expires_at < now() + interval '30 days'),
             (SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM files WHERE system_id = $1 AND deleted_at IS NULL),
             (SELECT quota_bytes FROM systems WHERE id = $1)"#,
     ).bind(&sys).fetch_one(&s.db).await?;

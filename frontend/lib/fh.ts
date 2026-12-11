@@ -22,7 +22,7 @@ export function messageFor(status: number, body: unknown): string {
   const server = body && typeof body === "object" && "error" in body ? String((body as { error: unknown }).error) : "";
   // A 403 page that is not ours (HTML from the edge WAF) is not a permission problem.
   if (!server && status === 403 && typeof body === "string" && /<html|cloudflare/i.test(body))
-    return "The network security system blocked this request. Contact your administrator.";
+    return "The network firewall (WAF) blocked this file because of its content. This is not a FileHub permission. Contact your administrator.";
   return server || (status === 401 ? "Your session has expired. Sign in again."
     : status === 403 ? "You don't have permission to do this."
     : status === 404 ? "This item doesn't exist or you don't have access to it."

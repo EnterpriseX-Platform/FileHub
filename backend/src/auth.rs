@@ -569,7 +569,8 @@ async fn identity_from_trusted(
     sqlx::query(
         r#"INSERT INTO users (id, email, display_name, avatar_tone, password_hash, role, status,
                               default_system_id, default_org_id, source, iamx_subject, iamx_roles)
-           VALUES ($1, $2, $3, 'slate', '', $4, 'active', $5, $6, 'edge', $7, $8)"#,
+           VALUES ($1, $2, $3, 'slate', '', $4, 'active', $5, $6, 'edge', $7, $8)
+           ON CONFLICT (email) DO NOTHING"#,
     )
     .bind(&id)
     .bind(&email)
@@ -582,10 +583,13 @@ async fn identity_from_trusted(
     .execute(&state.db)
     .await?;
 
-    let u: User = sqlx::query_as("SELECT * FROM users WHERE id = $1")
-        .bind(&id)
-        .fetch_one(&state.db)
-        .await?;
+    // The browser's first visit sends several requests at once; the first one
+    // creates the account and the others use it (never a 500 on a race).
+    let u: User = sqlx::query_as("SELECT * FROM users WHERE email = $1 AND password_hash = '' AND status = 'active'")
+        .bind(&email)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(ApiError::Forbidden)?;
     tracing::info!(email = %u.email, role = %u.role, "edge identity: provisioned user");
     Ok(Some(u))
 }

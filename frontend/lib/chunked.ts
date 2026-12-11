@@ -68,8 +68,8 @@ function req(method: string, url: string, headers: Record<string, string>, body:
 }
 
 function errorOf(r: { status: number; text: string }) {
-  let body: unknown = null;
-  try { body = JSON.parse(r.text); } catch { /* not JSON */ }
+  let body: unknown = r.text;
+  try { body = JSON.parse(r.text); } catch { /* not JSON: keep the text, e.g. a WAF block page */ }
   return new UploadError(messageFor(r.status, body), r.status);
 }
 
