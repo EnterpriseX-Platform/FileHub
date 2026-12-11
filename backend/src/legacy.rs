@@ -59,7 +59,10 @@ use crate::AppState;
 /// Whether the legacy compatibility layer is enabled (default: off).
 /// The routes answer only while at least one legacy connector is switched on.
 pub async fn gate(axum::extract::State(s): axum::extract::State<Arc<AppState>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    if !crate::connectors::legacy_on(&s.db).await { return StatusCode::NOT_FOUND.into_response(); }
+    // FileHub's own web uploads (tus, signed-in session) may use /FileService/upload
+    // as their one upload URL (UPLOAD_PATH) even before any legacy app is switched on.
+    let own_upload = req.uri().path() == "/FileService/upload" && req.headers().contains_key("tus-resumable");
+    if !own_upload && !crate::connectors::legacy_on(&s.db).await { return StatusCode::NOT_FOUND.into_response(); }
     // Call log: every call, reads included (Admin → Connectors → Calls).
     let started = std::time::Instant::now();
     let method = req.method().to_string();
