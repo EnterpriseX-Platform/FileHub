@@ -45,6 +45,15 @@ export function FilePanel({ fileId, settingsFor, onClose, onChanged, onShare, on
   const [draft, setDraft] = React.useState("");
   const [posting, setPosting] = React.useState(false);
   const verInput = React.useRef<HTMLInputElement>(null);
+  // Opened without its basket around it (e.g. from Shared with me): name the
+  // folder it sits in instead of showing the basket's id.
+  const [whereName, setWhereName] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    setWhereName(null);
+    if (basketName || !f) return;
+    if (f.folder_id) api<{ name: string }>(`/folders/${f.folder_id}`).then((d) => setWhereName(d.name)).catch(() => setWhereName("Shared with you"));
+    else setWhereName("Shared with you");
+  }, [basketName, f?.folder_id, f?.id]);
 
   React.useEffect(() => {
     let off = false;
@@ -170,7 +179,7 @@ export function FilePanel({ fileId, settingsFor, onClose, onChanged, onShare, on
               <dl className="cx-kv">
                 {useSt && <><dt>Status</dt><dd><StatusTag code={f.status} statuses={settings?.statuses} />{locked && <span className="cx-helper"> · content locked</span>}</dd></>}
                 <dt>Category</dt><dd>{catName ?? "—"}</dd>
-                <dt>Stored in</dt><dd>{basketName ?? f.system_id}{folderPath ? ` › ${folderPath}` : ""}</dd>
+                <dt>Stored in</dt><dd>{basketName ?? whereName ?? "…"}{folderPath ? ` › ${folderPath}` : ""}</dd>
                 <dt>Uploaded by</dt><dd>{origin?.source_user ? <>{origin.source_user}{origin.connector_name ? <span className="cx-helper"> · via {origin.connector_name}</span> : null}</> : f.owner}</dd>
                 <dt>Created</dt><dd className="cx-num">{when(f.created_at)}</dd>
                 <dt>Modified</dt><dd className="cx-num">{when(f.modified_at)}</dd>
@@ -264,7 +273,7 @@ export function FilePanel({ fileId, settingsFor, onClose, onChanged, onShare, on
         )}
         {f && tab === "appears" && (
           <>
-            <dl className="cx-kv"><dt>Stored in</dt><dd>{basketName ?? f.system_id}{folderPath ? ` › ${folderPath}` : ""}</dd></dl>
+            <dl className="cx-kv"><dt>Stored in</dt><dd>{basketName ?? whereName ?? "…"}{folderPath ? ` › ${folderPath}` : ""}</dd></dl>
             <div className="cx-section-label">Virtual baskets</div>
             <ul className="cx-list">
               {appears == null && <li><span className="cx-skel" style={{ width: "60%" }} /></li>}

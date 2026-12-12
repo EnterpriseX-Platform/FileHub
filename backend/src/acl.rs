@@ -90,8 +90,16 @@ pub async fn file_level(db: &PgPool, user: &User, file_id: Id) -> Result<i32, Ap
 }
 
 pub async fn folder_level(db: &PgPool, user: &User, system_id: &str, folder_id: Option<&str>) -> Result<i32, ApiError> {
-    if personal_block(db, user, system_id).await? { return Ok(0); }
     let p = principals(db, user).await?;
+    // Someone else's My Drive: only a folder shared with you (or one under it)
+    // opens; the drive root and anything not shared stay closed.
+    if personal_block(db, user, system_id).await? {
+        if folder_id.map_or(true, |f| f.is_empty()) { return Ok(0); }
+        let l: i32 = sqlx::query_scalar("SELECT fh_level($1,'none',$2,$3,NULL,NULL,$4)")
+            .bind(&p).bind(system_id).bind(folder_id).bind(&user.id)
+            .fetch_one(db).await?;
+        return Ok(l);
+    }
     let l: i32 = sqlx::query_scalar("SELECT fh_level($1,$2,$3,$4,NULL,NULL,$5)")
         .bind(&p).bind(&user.role).bind(system_id).bind(folder_id).bind(&user.id)
         .fetch_one(db).await?;
@@ -124,7 +132,7 @@ async fn connector_floor(db: &PgPool, user: &User, system_id: &str, folder_id: O
 
 /// Someone else's personal drive: no access whatever the grants say
 /// (owner = Manage via `owner_manage`, admins bypass in fh_level).
-async fn personal_block(db: &PgPool, user: &User, system_id: &str) -> Result<bool, ApiError> {
+pub async fn personal_block(db: &PgPool, user: &User, system_id: &str) -> Result<bool, ApiError> {
     if user.role == "admin" { return Ok(false); }
     let row: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT system_type, owner_user_id FROM systems WHERE id = $1",
@@ -697,4 +705,24 @@ pub async fn levels(
             AND ($5::text[] IS NULL OR f.system_id = ANY($5))",
     ).bind(&p).bind(&user.0.role).bind(&user.0.id).bind(&ids).bind(&scope).fetch_all(&s.db).await?;
     Ok(axum::Json(rows.into_iter().collect()))
+}
+
+/// Someone else's My Drive, opened at a folder shared with the caller (or one
+/// under it): true when the folder grants at least View. Lists then show only
+/// what the grants reach, never the rest of that drive.
+pub async fn shared_personal_folder(db: &PgPool, user: &User, system_id: &str, folder_id: &str) -> Result<bool, ApiError> {
+    if folder_id.is_empty() || folder_id == "null" || !personal_block(db, user, system_id).await? { return Ok(false); }
+    Ok(folder_level(db, user, system_id, Some(folder_id)).await? >= VIEW)
+}
+
+/// Someone else's My Drive where the caller holds a grant on a folder or file
+/// (so basket labels/columns can load for what was shared).
+pub async fn has_share_in(db: &PgPool, user: &User, system_id: &str) -> Result<bool, ApiError> {
+    let p = principals(db, user).await?;
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM acl_entries ae
+            LEFT JOIN folders fo ON ae.resource_type = 'folder' AND fo.id::text = ae.resource_id
+            LEFT JOIN files fi ON ae.resource_type = 'file' AND fi.id::text = ae.resource_id
+          WHERE ae.principal = ANY($1) AND COALESCE(fo.system_id, fi.system_id) = $2)",
+    ).bind(&p).bind(system_id).fetch_one(db).await?)
 }

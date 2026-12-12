@@ -237,7 +237,8 @@ pub async fn get_settings(
     // in the basket (e.g. through a folder grant), not only basket-wide viewers.
     let exists: Option<(String,)> = sqlx::query_as("SELECT id FROM systems WHERE id = $1 AND deleted_at IS NULL").bind(&sys).fetch_optional(&s.db).await?;
     if exists.is_none() { return Err(ApiError::NotFound); }
-    crate::auth::ensure_system_access(&s.db, &user.0, &sys).await.map_err(|_| ApiError::NotFound)?;
+    if crate::auth::ensure_system_access(&s.db, &user.0, &sys).await.is_err()
+        && !acl::has_share_in(&s.db, &user.0, &sys).await? { return Err(ApiError::NotFound); }
     Ok(Json(load_settings(&s.db, &sys).await?))
 }
 

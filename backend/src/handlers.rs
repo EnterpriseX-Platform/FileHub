@@ -386,6 +386,21 @@ pub async fn list_files(
     // If the caller asked for a specific system, verify they can see it.
     // Without this, a viewer can `?system_id=sys_personal_<admin>` and read
     // every file someone else owns.
+    if let (Some(sid), Some(fid)) = (q.system_id.as_deref(), q.folder_id.as_deref()) {
+        if crate::acl::shared_personal_folder(&s.db, &user.0, sid, fid).await? {
+            let p = crate::acl::principals(&s.db, &user.0).await?;
+            let files: Vec<File> = sqlx::query_as(&format!(
+                "SELECT {FILE_COLS} FROM files WHERE deleted_at IS NULL AND system_id = $1 AND folder_id = $2
+                   AND fh_level($3,'none',system_id,folder_id,id,created_by,$4) >= 1
+                 ORDER BY name, id LIMIT $5 OFFSET $6"))
+                .bind(sid).bind(fid).bind(&p).bind(&user.0.id).bind(limit).bind(offset)
+                .fetch_all(&s.db).await?;
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(axum::http::HeaderName::from_static("x-total-count"),
+                axum::http::HeaderValue::from_str(&(offset as usize + files.len()).to_string()).unwrap());
+            return Ok((headers, Json(files)));
+        }
+    }
     if let Some(ref sid) = q.system_id {
         crate::auth::ensure_system_access(&s.db, &user.0, sid).await?;
     }
@@ -2087,6 +2102,21 @@ pub async fn list_folders(
     user: AuthUser,
     Query(q): Query<FoldersQuery>,
 ) -> ApiResult<Json<Vec<Folder>>> {
+    // Someone else's My Drive: only the folders shared with the caller (and
+    // those under them), never the rest of that drive.
+    if let Some(sid) = q.system_id.as_deref() {
+        if crate::acl::personal_block(&s.db, &user.0, sid).await? && crate::acl::has_share_in(&s.db, &user.0, sid).await? {
+            let pid = q.parent_id.clone().unwrap_or_default();
+            let p = crate::acl::principals(&s.db, &user.0).await?;
+            let mut out: Vec<Folder> = sqlx::query_as(
+                "SELECT * FROM folders WHERE deleted_at IS NULL AND system_id = $1
+                   AND ($2 = '' OR ($2 = 'null' AND parent_id IS NULL) OR parent_id = $2)
+                   AND fh_level($3,'none',system_id,id,NULL,NULL,$4) >= 1 ORDER BY name")
+                .bind(sid).bind(&pid).bind(&p).bind(&user.0.id).fetch_all(&s.db).await?;
+            crate::basket::fill_effective_encrypted(&s.db, &mut out, s.storage.encryption_enabled()).await?;
+            return Ok(Json(out));
+        }
+    }
     // If the caller asked for a specific system, verify they can see it.
     if let Some(ref sid) = q.system_id {
         crate::auth::ensure_system_access(&s.db, &user.0, sid).await?;
